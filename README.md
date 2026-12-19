@@ -26,6 +26,7 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 | `bun run server:stop` | Stop every server this registry knows about |
 | `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
 | `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
+| `bun run context [size] [id]` | Show or change the context size (32k / 64k / 128k, default 128k): rewrites the run config, restarts, syncs opencode |
 | `bun run test:model:speed [id]` | Speed benchmark: TTFT, tok/s, prefill probe (results in `test-results/`) |
 | `bun run test:model:quality [id]` | 6-task pass/fail suite (~15 s), exit 1 on any failure |
 | `bun run typecheck` | `tsc --noEmit` |
@@ -63,6 +64,21 @@ SPEED_TEST_ITERATIONS=5 bun run test:model:speed   # also _MAX_TOKENS, _TEMPERAT
 Quality tasks live in `scripts/model--quality/model--quality.tasks.ts` and all have deterministic
 verdicts (no LLM judge). Code tasks execute the model's reply in a throwaway local `bun` subprocess
 with a 15 s timeout — a convenience, not a security sandbox.
+
+## Context size
+
+The engine allocates its KV cache from `--max-context` in the run config at start. `bun run context`
+shows the current size and switches between the allowed ones (registry: `contexts`, default 128k —
+the GGUF is trained at 262k, 128k is what PolyStrata's RAM rule recommends for this PC):
+
+```bash
+bun run context          # current size + allowed sizes
+bun run context 64k      # 32k | 64k | 128k — rewrites config, restarts, syncs opencode
+```
+
+Longer context = bigger KV cache (slower load, more RAM) and slower prefill on long prompts.
+A reinstall (`bun run update:model`, PolyStrata updates) rewrites the run config and resets the
+context — re-run `bun run context 128k` afterwards.
 
 ## Docs
 

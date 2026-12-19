@@ -23,7 +23,6 @@ export type OpencodeModelSpec = {
   modelName: string;
   toolCall: boolean;
   reasoning: boolean;
-  contextTokens: number;
   outputTokens: number;
 };
 
@@ -41,6 +40,10 @@ export type LlmServer = {
   runBat: string;
   /** Arguments for `setup.py` that (re)install this model: idempotent, `--no-start`, catalog or --custom-gguf. */
   installArgs: readonly string[];
+  /** Context sizes `bun run context` accepts for this model, in tokens. */
+  contexts: readonly number[];
+  /** Context size a fresh install should use; the live value lives in the run config's --max-context. */
+  defaultContext: number;
   opencode: OpencodeModelSpec;
   note?: string;
 };
@@ -69,9 +72,11 @@ export const servers: readonly LlmServer[] = [
       modelName: "Qwen4-35B-A3B GSQ-RCO Q3_K (PolyStrata, local)",
       toolCall: true,
       reasoning: true,
-      contextTokens: 32768,
       outputTokens: 8192,
     },
+    // The GGUF is trained at 262144 context; 128k is what PolyStrata's RAM rule recommends for this PC.
+    contexts: [32768, 65536, 131072],
+    defaultContext: 131072,
     note: "reasoning model: thoughts arrive in reasoning_content, the answer in content; 3.70 bpw, shard 1 SHA-256 9dfb9b46...54f5, n-gram table 537fac73...ba0e",
   },
 ];

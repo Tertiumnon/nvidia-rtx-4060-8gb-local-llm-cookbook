@@ -9,6 +9,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cli } from "../cli--run/cli--run";
+import { formatContext, readMaxContext } from "../context--set/context--state";
 import { resolveServer, type LlmServer } from "../model--switch/model--switch.registry";
 
 type OpencodeModelEntry = {
@@ -41,8 +42,10 @@ const stamp = (): string => {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 };
 
-/** Rewrite opencode.json for `server`. Keeps any other providers/keys in the file untouched. */
-export const setupOpencode = async (server: LlmServer): Promise<{ file: string; backup: string | null }> => {
+/** Rewrite opencode.json for `server`. Keeps any other providers/keys in the file untouched.
+ *  The context limit follows the engine: the argument wins, else the run config's --max-context,
+ *  else the registry default. `bun run context <size>` passes the new size explicitly. */
+export const setupOpencode = async (server: LlmServer, contextTokens?: number): Promise<{ file: string; backup: string | null }> => {
   const file = opencodeConfigPath();
   let config: OpencodeConfig = {};
   if (existsSync(file)) {
@@ -58,6 +61,7 @@ export const setupOpencode = async (server: LlmServer): Promise<{ file: string; 
   const backup = existsSync(file) ? `${file}.bak-${stamp()}` : null;
   if (backup !== null) await copyFile(file, backup);
 
+  const context = contextTokens ?? (await readMaxContext(server.configJson)) ?? server.defaultContext;
   const spec = server.opencode;
   const providers: Record<string, OpencodeProvider> = config.provider ?? {};
   const existing = providers[spec.providerKey];
@@ -73,7 +77,7 @@ export const setupOpencode = async (server: LlmServer): Promise<{ file: string; 
         name: spec.modelName,
         tool_call: spec.toolCall,
         reasoning: spec.reasoning,
-        limit: { context: spec.contextTokens, output: spec.outputTokens },
+        limit: { context, output: spec.outputTokens },
       },
     },
   };
@@ -94,8 +98,9 @@ if (import.meta.main) {
   await cli(async (): Promise<void> => {
     const server = resolveServer(Bun.argv.slice(2).find((arg) => !arg.startsWith("--")));
     const { file, backup } = await setupOpencode(server);
+    const context = (await readMaxContext(server.configJson)) ?? server.defaultContext;
     console.log(`opencode config: ${file}`);
     if (backup !== null) console.log(`backup: ${backup}`);
-    console.log(`model: ${server.opencode.providerKey}/${server.opencode.modelId} at http://127.0.0.1:${server.port}/v1`);
+    console.log(`model: ${server.opencode.providerKey}/${server.opencode.modelId} at http://127.0.0.1:${server.port}/v1 (context ${formatContext(context)})`);
   });
 }

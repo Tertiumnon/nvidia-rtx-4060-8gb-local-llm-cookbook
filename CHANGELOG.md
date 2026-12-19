@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `bun run context [size]` — show or change the served context size (`32k`/`64k`/`128k`, default
+  `128k`): rewrites `--max-context` in the PolyStrata run config, restarts the server and syncs the
+  opencode `limit.context`. The engine log confirms e.g. `context 131072 tokens` on an 8 GiB card.
+  Reinstall/update resets it (setup.py owns the config) — re-run the command afterwards.
 - `bun run test:model:speed` — speed benchmark against the running server: TTFT, generation and
   overall tok/s from streamed `usage`, UUID-prefixed prefill probe (server `timings.prompt_ms`).
   Tunable via `SPEED_TEST_ITERATIONS|_MAX_TOKENS|_TEMPERATURE|_PROMPT`; `--no-warmup`.
