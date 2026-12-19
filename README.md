@@ -26,6 +26,8 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 | `bun run server:stop` | Stop every server this registry knows about |
 | `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
 | `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
+| `bun run test:model:speed [id]` | Speed benchmark: TTFT, tok/s, prefill probe (results in `test-results/`) |
+| `bun run test:model:quality [id]` | 6-task pass/fail suite (~15 s), exit 1 on any failure |
 | `bun run typecheck` | `tsc --noEmit` |
 
 ## How a switch works
@@ -45,6 +47,22 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 Edit `scripts/model--switch/model--switch.registry.ts` — the one typed source of truth. Each entry
 carries the PolyStrata install paths, the `setup.py` arguments and the opencode model spec; every
 command derives from it. See `AGENTS.md` for the full rules.
+
+## Testing the model
+
+Both test commands take endpoint and model from the registry (server must be up) and write records
+to `test-results/` (gitignored):
+
+```bash
+bun run test:model:speed            # TTFT, generation/overall tok/s, UUID-prefixed prefill probe
+bun run test:model:quality          # pass/fail: arithmetic, formats, JSON, two code tasks
+bun run test:model:quality --effort=medium --max-tokens=2048
+SPEED_TEST_ITERATIONS=5 bun run test:model:speed   # also _MAX_TOKENS, _TEMPERATURE, _PROMPT
+```
+
+Quality tasks live in `scripts/model--quality/model--quality.tasks.ts` and all have deterministic
+verdicts (no LLM judge). Code tasks execute the model's reply in a throwaway local `bun` subprocess
+with a 15 s timeout — a convenience, not a security sandbox.
 
 ## Docs
 

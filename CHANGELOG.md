@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `bun run test:model:speed` — speed benchmark against the running server: TTFT, generation and
+  overall tok/s from streamed `usage`, UUID-prefixed prefill probe (server `timings.prompt_ms`).
+  Tunable via `SPEED_TEST_ITERATIONS|_MAX_TOKENS|_TEMPERATURE|_PROMPT`; `--no-warmup`.
+- `bun run test:model:quality` — 6-task pass/fail suite (arithmetic, number list, JSON subset,
+  two code tasks executed in a local `bun` subprocess with a 15 s timeout). Deterministic verdicts
+  only, no LLM judge; exit 1 on any failure so it works as a gate. `--effort=`, `--max-tokens=`.
+- Test records land in `test-results/` (gitignored): per-run JSON, a markdown table and `runs.jsonl`.
 - Bun + TypeScript tooling for the local PolyStrata install, mirroring the
   `intel-arc-b60-local-llm-cookbook` conventions (`cli--run` fail-fast wrapper, `area--action`
   script directories, registry as single source of truth, strict TS):

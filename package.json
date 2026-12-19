@@ -13,6 +13,8 @@
     "server:stop": "bun scripts/server--stop/server--stop.ts",
     "server:restart": "bun scripts/server--restart/server--restart.ts",
     "opencode": "bun scripts/opencode--setup/opencode--setup.ts",
+    "test:model:speed": "bun scripts/model--test/model--test.ts",
+    "test:model:quality": "bun scripts/model--quality/model--quality.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

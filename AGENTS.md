@@ -47,6 +47,10 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
 7. **Strict TS, no `any`.** `tsc --noEmit` (via `bun run typecheck`) must pass. Explicit return types
    on exported functions. Discriminated unions over optional fields.
 8. **Logs go to `.run/`** (gitignored). Never write scratch files into the repo root.
+9. **Tests derive the endpoint from the registry** and check readiness via `serverStatus()`; they
+   never hardcode ports. Quality verdicts must stay deterministic (no LLM judge); code tasks run
+   the model's reply in a local `bun` subprocess with a timeout — convenience, not a security
+   sandbox. Test output goes to `test-results/` (gitignored).
 
 ## Machine facts (measured, do not guess)
 
