@@ -12,6 +12,9 @@ import type { LlmServer } from "../model--switch/model--switch.registry";
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..");
 const RUN_DIR = path.join(REPO_ROOT, ".run");
 
+/** OpenAI-compatible base URL of a registry server - the one place the scheme/port is written. */
+export const apiBase = (server: LlmServer): string => `http://127.0.0.1:${server.port}/v1`;
+
 export type ServerStatus =
   | { state: "stopped" }
   | { state: "loading" }
@@ -97,7 +100,10 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
     server.configJson,
     "--port",
     String(server.port),
-  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true, windowsHide: true });
+  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true, windowsHide: true,
+    // Python block-buffers stdout to a file; a server killed mid-boot then leaves the log empty and
+    // the failure undiagnosable (seen 2026-12-19). Unbuffered = every crash reason reaches the log.
+    env: { ...process.env, PYTHONUNBUFFERED: "1" } });
   proc.unref();
   return { pid: proc.pid, proc, logFile };
 };
@@ -110,7 +116,7 @@ export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: st
   let lastError = "connection refused";
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/v1/models`, { signal: AbortSignal.timeout(3000) });
+      const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
       if (response.ok) {
         const body = (await response.json()) as { data?: { id: string }[] };
         return body.data?.[0]?.id ?? "<unknown>";
@@ -146,13 +152,22 @@ const logTail = (logFile: string, lines = 15): string => {
 export const serverStatus = async (server: LlmServer): Promise<ServerStatus> => {
   if (listeningPids(server.port).length === 0) return { state: "stopped" };
   try {
-    const response = await fetch(`http://127.0.0.1:${server.port}/v1/models`, { signal: AbortSignal.timeout(3000) });
+    const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
     if (!response.ok) return { state: "loading" };
     const body = (await response.json()) as { data?: { id: string }[] };
     return { state: "ready", modelId: body.data?.[0]?.id ?? "<unknown>" };
   } catch {
     return { state: "loading" };
   }
+};
+
+/** The endpoint of the model being served right now; throws with a fix hint when it is not ready. */
+export const readyEndpoint = async (server: LlmServer): Promise<{ base: string; model: string }> => {
+  const status = await serverStatus(server);
+  if (status.state !== "ready") {
+    throw new Error(`${server.id} is ${status.state} on port ${server.port} - run: bun run switch ${server.id}`);
+  }
+  return { base: apiBase(server), model: status.modelId };
 };
 
 /** Fail BEFORE stopping a running server when the model files are not installed: read the config's

@@ -14,10 +14,14 @@ managed through `scripts/server--run/` only.
 ```
 scripts/
   cli--run/cli--run.ts                  the one way a command ends (stderr one-liner, exit 1)
-  server--run/server--run.ts            the one way a command touches a server process
+  server--run/server--run.ts            the one way a command touches a server process; also the one
+                                        place endpoint URLs are built (apiBase, readyEndpoint)
   model--switch/model--switch.registry.ts   the one typed source of truth for models/engines
   model--switch/model--switch.ts        switch (+ switch:list)
   model--download/model--download.ts    (re)install via PolyStrata setup.py
+  context--set/context--set.ts          change the served context (+ context--state.ts: run-config tuning)
+  model--test/model--test.ts            speed benchmark (TTFT, tok/s, prefill probe)
+  model--quality/model--quality.ts      pass/fail suite (+ model--quality.tasks.ts, model--quality.judge.ts)
   opencode--setup/opencode--setup.ts    rewrite ~/.config/opencode/opencode.json (exports setupOpencode)
   server--start|stop|restart/           thin wrappers over server--run
 ```
@@ -54,7 +58,8 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
 10. **The context tuning lives in the run config's `args`** (`--max-context`, `--kv`,
     `--kv-block-cache`; never `args_written` — PolyStrata honours the hand-set difference). The
     registry maps each size to the flags it needs on 8 GiB (`contexts`, default 128k = q8_0 +
-    block-cache): fp16 attention rows fail to grow past ~48k tokens on this card (measured), q8_0
+    block-cache + `--kv-block-stage-above 0`: staged mode dies on prefix reuse past the 64k cut,
+    measured): fp16 attention rows fail to grow past ~48k tokens on this card (measured), q8_0
     halves them, `--kv-block-cache` parks the cache in pinned RAM behind a VRAM ring (PolyStrata's
     documented 4060-8GB pattern). setup.py rewrites the config on reinstall/update and resets the
     tuning — re-run `bun run context` afterwards. opencode's `limit.context` follows the live config.

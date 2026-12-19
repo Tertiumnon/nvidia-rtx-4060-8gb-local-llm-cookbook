@@ -9,12 +9,14 @@
 // Why the sizes carry KV flags on this 8 GiB card (measured 2026-12-19): fp16 attention rows cost
 // ~32.25 KiB each and the engine FAILED growing the cache past ~48k rows ("88 MiB more; the pool
 // holds 0 MiB"). q8_0 halves the rows; --kv-block-cache moves the whole cache to pinned RAM behind a
-// small VRAM ring - the exact-attention pattern PolyStrata documents for RTX 4060 8 GB at 252K
-// (docs/BASINKV.md, docs/COMMUNITY_BENCHMARKS.md).
+// small VRAM ring - the exact-attention pattern PolyStrata documents for RTX 4060 8 GB at 252K.
+// In staged mode (the default) a FOLLOW-UP request past the 64k cut still tries to grow the VRAM
+// cache and dies - measured 2026-12-19. --kv-block-stage-above 0 ("the block cache is used from the
+// start") removes that growth path entirely: the ring never grows, so the error cannot recur.
 
 import { readFile, writeFile } from "node:fs/promises";
 
-export type EngineTuning = { maxContext: number; kv: string | null; blockCache: boolean };
+export type EngineTuning = { maxContext: number; kv: string | null; blockCache: boolean; stageAbove: number | null };
 
 type RunConfig = { args: string[]; [key: string]: unknown };
 
@@ -30,12 +32,13 @@ export const parseContext = (value: string): number => {
 
 export const formatContext = (tokens: number): string => `${Math.round((tokens / 1024) * 10) / 10}k`;
 
-/** "128k (kv q8_0 + block-cache)" - what a tuning looks like in one line. */
+/** "128k (kv q8_0 + block-cache + stage-above 0)" - what a tuning looks like in one line. */
 export const describeTuning = (tuning: EngineTuning): string => {
-  const parts = [formatContext(tuning.maxContext)];
-  if (tuning.kv !== null) parts.push(`kv ${tuning.kv}`);
-  if (tuning.blockCache) parts.push("block-cache");
-  return parts.join(", ");
+  const flags: string[] = [];
+  if (tuning.kv !== null) flags.push(`kv ${tuning.kv}`);
+  if (tuning.blockCache) flags.push("block-cache");
+  if (tuning.stageAbove !== null) flags.push(`stage-above ${tuning.stageAbove}`);
+  return flags.length === 0 ? formatContext(tuning.maxContext) : `${formatContext(tuning.maxContext)} (${flags.join(" + ")})`;
 };
 
 const readConfig = async (configJson: string): Promise<RunConfig> => {
@@ -92,7 +95,9 @@ export const readTuning = async (configJson: string): Promise<EngineTuning> => {
     throw new Error(`${configJson} has no usable --max-context - run: bun run update:model (setup.py writes it)`);
   }
   const kv = valueAfter(config.args, "--kv");
-  return { maxContext, kv: kv !== null && !kv.startsWith("--") ? kv : null, blockCache: config.args.includes("--kv-block-cache") };
+  const stageRaw = valueAfter(config.args, "--kv-block-stage-above");
+  const stage = stageRaw !== null && !stageRaw.startsWith("--") && Number(stageRaw) >= 0 ? Number(stageRaw) : null;
+  return { maxContext, kv: kv !== null && !kv.startsWith("--") ? kv : null, blockCache: config.args.includes("--kv-block-cache"), stageAbove: stage };
 };
 
 /** The context size only - the fallback opencode uses when a config carries no --max-context. */
@@ -117,9 +122,11 @@ export const writeTuning = async (configJson: string, next: EngineTuning): Promi
   else removeFlag(config.args, "--kv");
   if (next.blockCache) setFlag(config.args, "--kv-block-cache", null);
   else removeFlag(config.args, "--kv-block-cache");
+  if (next.stageAbove !== null) setFlag(config.args, "--kv-block-stage-above", String(next.stageAbove));
+  else removeFlag(config.args, "--kv-block-stage-above");
   await writeFile(configJson, `${JSON.stringify(config, null, 1)}\n`);
   return previous;
 };
 
 export const sameTuning = (a: EngineTuning, b: EngineTuning): boolean =>
-  a.maxContext === b.maxContext && a.kv === b.kv && a.blockCache === b.blockCache;
+  a.maxContext === b.maxContext && a.kv === b.kv && a.blockCache === b.blockCache && a.stageAbove === b.stageAbove;

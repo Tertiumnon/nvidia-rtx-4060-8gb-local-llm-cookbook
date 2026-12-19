@@ -15,8 +15,8 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { cli } from "../cli--run/cli--run";
-import { resolveServer, type LlmServer } from "../model--switch/model--switch.registry";
-import { serverStatus } from "../server--run/server--run";
+import { resolveServer } from "../model--switch/model--switch.registry";
+import { readyEndpoint } from "../server--run/server--run";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 
@@ -40,12 +40,13 @@ const stats = (values: readonly number[]): { min: number; avg: number; max: numb
   return { min: Math.min(...values), avg: values.reduce((a, b) => a + b, 0) / values.length, max: Math.max(...values) };
 };
 
-const apiFor = async (server: LlmServer): Promise<{ base: string; model: string }> => {
-  const status = await serverStatus(server);
-  if (status.state !== "ready") {
-    throw new Error(`${server.id} is ${status.state} on port ${server.port} - run: bun run switch ${server.id}`);
-  }
-  return { base: `http://127.0.0.1:${server.port}/v1`, model: status.modelId };
+/** An optional numeric test knob: missing = fallback, present but not a number = fail fast. */
+const envNumber = (name: string, fallback: number): number => {
+  const raw = Bun.env[name];
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a number, got "${raw}"`);
+  return value;
 };
 
 /** One streamed chat completion: TTFT on the first reasoning/content delta, usage from the final chunk. */
@@ -127,10 +128,10 @@ const printRun = (label: string, i: number, r: RunResult): void => {
 await cli(async (): Promise<void> => {
   const args = Bun.argv.slice(2);
   const server = resolveServer(args.find((arg) => !arg.startsWith("--")));
-  const { base, model } = await apiFor(server);
-  const iterations = Math.max(1, Number(Bun.env.SPEED_TEST_ITERATIONS ?? 3));
-  const maxTokens = Math.max(1, Number(Bun.env.SPEED_TEST_MAX_TOKENS ?? 256));
-  const temperature = Number(Bun.env.SPEED_TEST_TEMPERATURE ?? 0.7);
+  const { base, model } = await readyEndpoint(server);
+  const iterations = Math.max(1, envNumber("SPEED_TEST_ITERATIONS", 3));
+  const maxTokens = Math.max(1, envNumber("SPEED_TEST_MAX_TOKENS", 256));
+  const temperature = envNumber("SPEED_TEST_TEMPERATURE", 0.7);
   const prompt = Bun.env.SPEED_TEST_PROMPT || "Write a concise JavaScript function that sorts unique numbers.";
 
   console.log(`\n=== Speed test: ${server.label} ===`);

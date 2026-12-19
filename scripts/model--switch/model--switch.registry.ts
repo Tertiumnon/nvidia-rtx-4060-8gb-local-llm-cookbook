@@ -34,6 +34,9 @@ export type ContextChoice = {
   /** `--kv-block-cache`: the attention cache lives in pinned RAM behind a small VRAM ring (Qwen4 on CUDA).
    *  Needed when the rows cannot fit in VRAM: measured on this card, fp16 growth dies past ~48k rows. */
   blockCache?: boolean;
+  /** `--kv-block-stage-above`: 0 = the block cache is used from the start, so the cache never tries to
+   *  grow in VRAM - required for agent sessions that reuse prefixes past the 64k cut (measured). */
+  stageAbove?: number;
 };
 
 export type LlmServer = {
@@ -85,28 +88,34 @@ export const servers: readonly LlmServer[] = [
       outputTokens: 8192,
     },
     // The GGUF is trained at 262144 context. Measured on this 8 GiB card (2026-12-19): fp16 attention rows
-    // (~32.25 KiB each) fail to grow past ~48k tokens; q8_0 halves the rows, and --kv-block-cache moves the
-    // whole cache to pinned RAM - PolyStrata's documented exact-attention pattern for RTX 4060 8 GB at 252K
-    // (docs/BASINKV.md, docs/COMMUNITY_BENCHMARKS.md).
+    // (~32.25 KiB each) fail to grow past ~48k tokens; q8_0 halves the rows; --kv-block-cache moves the whole
+    // cache to pinned RAM (PolyStrata's documented 4060-8GB pattern) - but in staged mode (default) a follow-up
+    // request still tries to grow the VRAM cache past the 64k cut and dies. stage-above 0 = "the block cache is
+    // used from the start": the cache never grows in VRAM, so the error cannot recur (docs/models/qwen4.md).
     contexts: [
       { tokens: 32768 },
       { tokens: 65536, kv: "q8_0" },
-      { tokens: 131072, kv: "q8_0", blockCache: true },
+      { tokens: 131072, kv: "q8_0", blockCache: true, stageAbove: 0 },
     ],
     defaultContext: 131072,
     note: "reasoning model: thoughts arrive in reasoning_content, the answer in content; 3.70 bpw, shard 1 SHA-256 9dfb9b46...54f5, n-gram table 537fac73...ba0e",
   },
 ];
 
+const knownIds = (): string => servers.map((server) => server.id).join(", ");
+
+/** The canonical "no id given" error - shared by resolveServer and the commands that list first. */
+export const whichModelHint = (): string => `which model? pass one of: ${knownIds()}`;
+
 /** Resolve a registry entry by id, or the only entry when there is exactly one and no id was given. */
 export const resolveServer = (id: string | undefined): LlmServer => {
   if (id !== undefined) {
     const found = servers.find((server) => server.id === id);
     if (found === undefined) {
-      throw new Error(`unknown model "${id}" - known ids: ${servers.map((server) => server.id).join(", ")}`);
+      throw new Error(`unknown model "${id}" - known ids: ${knownIds()}`);
     }
     return found;
   }
   if (servers.length === 1) return servers[0];
-  throw new Error(`which model? pass one of: ${servers.map((server) => server.id).join(", ")}`);
+  throw new Error(whichModelHint());
 };

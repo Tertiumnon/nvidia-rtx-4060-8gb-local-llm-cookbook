@@ -15,15 +15,15 @@ import { cli } from "../cli--run/cli--run";
 import { describeTuning, formatContext, parseContext, readTuning, sameTuning, writeTuning, type EngineTuning } from "./context--state";
 import { resolveServer, servers, type ContextChoice } from "../model--switch/model--switch.registry";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
-import { assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
+import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
 
-const tuningOf = (choice: ContextChoice): EngineTuning => ({ maxContext: choice.tokens, kv: choice.kv ?? null, blockCache: choice.blockCache ?? false });
+const tuningOf = (choice: ContextChoice): EngineTuning => ({ maxContext: choice.tokens, kv: choice.kv ?? null, blockCache: choice.blockCache ?? false, stageAbove: choice.stageAbove ?? null });
 
 await cli(async (): Promise<void> => {
   const positionals = Bun.argv.slice(2).filter((arg) => !arg.startsWith("--"));
   const sizeArg = positionals[0];
   const server = resolveServer(positionals[1]);
-  const choices = server.contexts.map((choice) => `${formatContext(choice.tokens)}${choice.kv !== undefined ? ` (kv ${choice.kv}${choice.blockCache === true ? " + block-cache" : ""})` : ""}`).join(", ");
+  const choices = server.contexts.map((choice) => describeTuning(tuningOf(choice))).join(", ");
 
   if (sizeArg === undefined) {
     const current = await readTuning(server.configJson);
@@ -59,6 +59,6 @@ await cli(async (): Promise<void> => {
   console.log(`log: ${logFile}`);
   const modelId = await waitReady(server, proc, logFile);
   const { file } = await setupOpencode(server, tokens);
-  console.log(`ready: http://127.0.0.1:${server.port}/v1  (model ${modelId}, context ${formatContext(tokens)})`);
+  console.log(`ready: ${apiBase(server)}  (model ${modelId}, context ${formatContext(tokens)})`);
   console.log(`opencode synced: ${file}`);
 });

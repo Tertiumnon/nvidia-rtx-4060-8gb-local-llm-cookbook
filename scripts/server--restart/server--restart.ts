@@ -8,7 +8,7 @@
 
 import { cli } from "../cli--run/cli--run";
 import { resolveServer, servers } from "../model--switch/model--switch.registry";
-import { assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
+import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
 
 await cli(async (): Promise<void> => {
   const id = Bun.argv.slice(2).find((arg) => !arg.startsWith("--"));
@@ -20,7 +20,7 @@ await cli(async (): Promise<void> => {
   console.log(`restarting ${server.id} (pid ${pid}) - waiting for the API, 1-3 min on a cold boot ...`);
   console.log(`log: ${logFile}`);
   const modelId = await waitReady(server, proc, logFile);
-  console.log(`ready: http://127.0.0.1:${server.port}/v1  (model ${modelId})`);
+  console.log(`ready: ${apiBase(server)}  (model ${modelId})`);
   const current = await serverStatus(server);
   if (current.state === "ready" && current.modelId !== server.opencode.modelId) {
     console.log(`hint: opencode still points at ${server.opencode.modelId} - run: bun run switch ${server.id}`);

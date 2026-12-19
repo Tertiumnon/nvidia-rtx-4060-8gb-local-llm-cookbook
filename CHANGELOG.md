@@ -5,8 +5,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/` refactor, no command surface change: endpoint URLs are built in one place
+  (`server--run` exports `apiBase`/`readyEndpoint`, replacing the duplicated `apiFor` in both test
+  scripts), the quality suite's verdict logic moved to `model--quality.judge.ts`, the "which model?"
+  hint is shared by registry and switch, and `describeTuning` now prints the documented one-line
+  form `128k (kv q8_0 + block-cache)` (was comma-separated). `SPEED_TEST_*` numeric knobs fail fast
+  with a clear error when set to a non-number (previously a silent NaN run).
+
 ### Added
 
+- `--kv-block-stage-above 0` joins the 128k tuning. Measured dead end in staged block-cache mode:
+  after a conversation crossed the 64k cut, a follow-up with prefix reuse tried to grow the VRAM
+  cache again and died (`not enough VRAM ... to 69632 rows`, session stuck). With `0` the block
+  cache is used from the start; an 86k-token conversation with 86k reused tokens then answered in
+  14 s with zero VRAM errors. The server wrapper also spawns Python unbuffered (`PYTHONUNBUFFERED=1`)
+  so a crash mid-boot leaves its reason in the log instead of an empty file.
 - `bun run context <size>` now carries the engine flags each size needs on 8 GiB: `32k` = fp16
   defaults, `64k` = `--kv q8_0`, `128k` = `--kv q8_0 --kv-block-cache` (attention cache in pinned
   RAM behind a VRAM ring). Fixes the measured failure `not enough VRAM to grow the attention cache`

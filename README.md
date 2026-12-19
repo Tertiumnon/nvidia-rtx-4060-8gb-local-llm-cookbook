@@ -75,7 +75,7 @@ size carries the engine flags it needs on an 8 GiB card (registry: `contexts`, d
 |---|---|---|
 | `32k` | (defaults, fp16 KV) | fits in VRAM, fastest |
 | `64k` | `--kv q8_0` | KV rows halved; "slightly different answers" |
-| `128k` | `--kv q8_0 --kv-block-cache` | attention cache parked in pinned RAM behind a 4096-row VRAM ring |
+| `128k` | `--kv q8_0 --kv-block-cache --kv-block-stage-above 0` | attention cache parked in pinned RAM, block cache used from the start |
 
 ```bash
 bun run context          # current tuning + allowed sizes
@@ -85,8 +85,10 @@ bun run context 64k      # rewrite config, restart, sync opencode
 Why the flags: measured on this card, fp16 attention rows (~32 KiB each) **fail to grow past ~48k
 tokens** (`not enough VRAM to grow the attention cache`). q8_0 halves the rows; `--kv-block-cache`
 is PolyStrata's documented exact-attention pattern for RTX 4060 8 GB (their benchmarks run 252K on
-this card class) — instead of failing, the engine cuts the cache to its ring at 64k tokens and reads
-on through pinned RAM (verified: a 99,249-token prompt answered correctly at ~497 tok/s prefill).
+this card class). `--kv-block-stage-above 0` matters for agent sessions: in staged mode (default)
+the engine still tries to grow the VRAM cache once a reused-prefix conversation crosses the 64k cut
+and errors out; with `0` the block cache is used from the start and that growth path never runs.
+Verified: an 86k-token conversation with prefix reuse answered in 14 s with zero VRAM errors.
 
 A reinstall (`bun run update:model`, PolyStrata updates) rewrites the run config and resets the
 tuning — re-run `bun run context 128k` afterwards. Longer context still means slower prefill on

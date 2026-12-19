@@ -9,8 +9,8 @@
 
 import { cli } from "../cli--run/cli--run";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
-import { assertInstalled, serverStatus, startServer, stopAll, waitReady, type ServerStatus } from "../server--run/server--run";
-import { resolveServer, servers, type LlmServer } from "./model--switch.registry";
+import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady, type ServerStatus } from "../server--run/server--run";
+import { resolveServer, servers, whichModelHint, type LlmServer } from "./model--switch.registry";
 
 const statusText = (status: ServerStatus): string => {
   switch (status.state) {
@@ -29,7 +29,7 @@ const list = async (): Promise<void> => {
 
 const syncAndReport = async (server: LlmServer, modelId: string): Promise<void> => {
   const { file, backup } = await setupOpencode(server);
-  console.log(`ready: http://127.0.0.1:${server.port}/v1  (model ${modelId})`);
+  console.log(`ready: ${apiBase(server)}  (model ${modelId})`);
   console.log(`opencode synced: ${file}${backup !== null ? ` (backup ${backup})` : ""}`);
   console.log("note: reasoning model - thoughts arrive in reasoning_content, the answer in content");
 };
@@ -60,7 +60,7 @@ await cli(async (): Promise<void> => {
   const id = args.find((arg) => !arg.startsWith("--"));
   if (id === undefined && servers.length > 1) {
     await list();
-    throw new Error(`which model? pass one of: ${servers.map((server) => server.id).join(", ")}`);
+    throw new Error(whichModelHint());
   }
   await switchTo(id);
 });

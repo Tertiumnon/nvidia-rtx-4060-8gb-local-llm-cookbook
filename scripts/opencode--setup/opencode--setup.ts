@@ -11,6 +11,7 @@ import path from "node:path";
 import { cli } from "../cli--run/cli--run";
 import { formatContext, readMaxContext } from "../context--set/context--state";
 import { resolveServer, type LlmServer } from "../model--switch/model--switch.registry";
+import { apiBase } from "../server--run/server--run";
 
 type OpencodeModelEntry = {
   name: string;
@@ -71,7 +72,7 @@ export const setupOpencode = async (server: LlmServer, contextTokens?: number): 
     ...existing,
     npm: "@ai-sdk/openai-compatible",
     name: "PolyStrata Local",
-    options: { ...(existing?.options ?? {}), baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey },
+    options: { ...(existing?.options ?? {}), baseURL: apiBase(server), apiKey },
     models: {
       [spec.modelId]: {
         name: spec.modelName,
@@ -101,6 +102,6 @@ if (import.meta.main) {
     const context = (await readMaxContext(server.configJson)) ?? server.defaultContext;
     console.log(`opencode config: ${file}`);
     if (backup !== null) console.log(`backup: ${backup}`);
-    console.log(`model: ${server.opencode.providerKey}/${server.opencode.modelId} at http://127.0.0.1:${server.port}/v1 (context ${formatContext(context)})`);
+    console.log(`model: ${server.opencode.providerKey}/${server.opencode.modelId} at ${apiBase(server)} (context ${formatContext(context)})`);
   });
 }
