@@ -51,11 +51,13 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
    never hardcode ports. Quality verdicts must stay deterministic (no LLM judge); code tasks run
    the model's reply in a local `bun` subprocess with a timeout — convenience, not a security
    sandbox. Test output goes to `test-results/` (gitignored).
-10. **The context size lives in the run config's `--max-context`** (`args`, not `args_written` —
-    PolyStrata honours the hand-set difference). The registry lists the allowed sizes (`contexts`)
-    and the default (`defaultContext`, 128k); `bun run context <size>` rewrites, restarts and syncs
-    opencode in one step. setup.py rewrites the config on reinstall/update and resets the context —
-    re-run `bun run context` afterwards. opencode's `limit.context` always follows the live config.
+10. **The context tuning lives in the run config's `args`** (`--max-context`, `--kv`,
+    `--kv-block-cache`; never `args_written` — PolyStrata honours the hand-set difference). The
+    registry maps each size to the flags it needs on 8 GiB (`contexts`, default 128k = q8_0 +
+    block-cache): fp16 attention rows fail to grow past ~48k tokens on this card (measured), q8_0
+    halves them, `--kv-block-cache` parks the cache in pinned RAM behind a VRAM ring (PolyStrata's
+    documented 4060-8GB pattern). setup.py rewrites the config on reinstall/update and resets the
+    tuning — re-run `bun run context` afterwards. opencode's `limit.context` follows the live config.
 
 ## Machine facts (measured, do not guess)
 

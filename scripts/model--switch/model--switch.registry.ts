@@ -26,6 +26,16 @@ export type OpencodeModelSpec = {
   outputTokens: number;
 };
 
+export type ContextChoice = {
+  /** Context size in tokens. */
+  tokens: number;
+  /** `--kv` format for this size; absent = engine default fp16. q8_0 halves the KV VRAM ("slightly different answers"). */
+  kv?: string;
+  /** `--kv-block-cache`: the attention cache lives in pinned RAM behind a small VRAM ring (Qwen4 on CUDA).
+   *  Needed when the rows cannot fit in VRAM: measured on this card, fp16 growth dies past ~48k rows. */
+  blockCache?: boolean;
+};
+
 export type LlmServer = {
   /** Short CLI id: `bun run switch <id>`, `bun run update:model:<id>`. */
   id: string;
@@ -40,8 +50,8 @@ export type LlmServer = {
   runBat: string;
   /** Arguments for `setup.py` that (re)install this model: idempotent, `--no-start`, catalog or --custom-gguf. */
   installArgs: readonly string[];
-  /** Context sizes `bun run context` accepts for this model, in tokens. */
-  contexts: readonly number[];
+  /** Context sizes `bun run context` accepts for this model, each with the engine flags it needs. */
+  contexts: readonly ContextChoice[];
   /** Context size a fresh install should use; the live value lives in the run config's --max-context. */
   defaultContext: number;
   opencode: OpencodeModelSpec;
@@ -74,8 +84,15 @@ export const servers: readonly LlmServer[] = [
       reasoning: true,
       outputTokens: 8192,
     },
-    // The GGUF is trained at 262144 context; 128k is what PolyStrata's RAM rule recommends for this PC.
-    contexts: [32768, 65536, 131072],
+    // The GGUF is trained at 262144 context. Measured on this 8 GiB card (2026-12-19): fp16 attention rows
+    // (~32.25 KiB each) fail to grow past ~48k tokens; q8_0 halves the rows, and --kv-block-cache moves the
+    // whole cache to pinned RAM - PolyStrata's documented exact-attention pattern for RTX 4060 8 GB at 252K
+    // (docs/BASINKV.md, docs/COMMUNITY_BENCHMARKS.md).
+    contexts: [
+      { tokens: 32768 },
+      { tokens: 65536, kv: "q8_0" },
+      { tokens: 131072, kv: "q8_0", blockCache: true },
+    ],
     defaultContext: 131072,
     note: "reasoning model: thoughts arrive in reasoning_content, the answer in content; 3.70 bpw, shard 1 SHA-256 9dfb9b46...54f5, n-gram table 537fac73...ba0e",
   },

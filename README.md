@@ -26,7 +26,7 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 | `bun run server:stop` | Stop every server this registry knows about |
 | `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
 | `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
-| `bun run context [size] [id]` | Show or change the context size (32k / 64k / 128k, default 128k): rewrites the run config, restarts, syncs opencode |
+| `bun run context [size] [id]` | Show or change the context size (32k / 64k / 128k, default 128k): rewrites the run config (incl. KV flags), restarts, syncs opencode |
 | `bun run test:model:speed [id]` | Speed benchmark: TTFT, tok/s, prefill probe (results in `test-results/`) |
 | `bun run test:model:quality [id]` | 6-task pass/fail suite (~15 s), exit 1 on any failure |
 | `bun run typecheck` | `tsc --noEmit` |
@@ -67,18 +67,30 @@ with a 15 s timeout — a convenience, not a security sandbox.
 
 ## Context size
 
-The engine allocates its KV cache from `--max-context` in the run config at start. `bun run context`
-shows the current size and switches between the allowed ones (registry: `contexts`, default 128k —
-the GGUF is trained at 262k, 128k is what PolyStrata's RAM rule recommends for this PC):
+The engine allocates its KV cache from `--max-context` in the run config at start and grows it on
+demand. `bun run context` shows the current tuning and switches between the allowed ones — each
+size carries the engine flags it needs on an 8 GiB card (registry: `contexts`, default 128k):
+
+| Size | Engine flags | Why |
+|---|---|---|
+| `32k` | (defaults, fp16 KV) | fits in VRAM, fastest |
+| `64k` | `--kv q8_0` | KV rows halved; "slightly different answers" |
+| `128k` | `--kv q8_0 --kv-block-cache` | attention cache parked in pinned RAM behind a 4096-row VRAM ring |
 
 ```bash
-bun run context          # current size + allowed sizes
-bun run context 64k      # 32k | 64k | 128k — rewrites config, restarts, syncs opencode
+bun run context          # current tuning + allowed sizes
+bun run context 64k      # rewrite config, restart, sync opencode
 ```
 
-Longer context = bigger KV cache (slower load, more RAM) and slower prefill on long prompts.
+Why the flags: measured on this card, fp16 attention rows (~32 KiB each) **fail to grow past ~48k
+tokens** (`not enough VRAM to grow the attention cache`). q8_0 halves the rows; `--kv-block-cache`
+is PolyStrata's documented exact-attention pattern for RTX 4060 8 GB (their benchmarks run 252K on
+this card class) — instead of failing, the engine cuts the cache to its ring at 64k tokens and reads
+on through pinned RAM (verified: a 99,249-token prompt answered correctly at ~497 tok/s prefill).
+
 A reinstall (`bun run update:model`, PolyStrata updates) rewrites the run config and resets the
-context — re-run `bun run context 128k` afterwards.
+tuning — re-run `bun run context 128k` afterwards. Longer context still means slower prefill on
+very long prompts; after a huge prompt, decode is briefly slow while the expert cache re-warms.
 
 ## Docs
 

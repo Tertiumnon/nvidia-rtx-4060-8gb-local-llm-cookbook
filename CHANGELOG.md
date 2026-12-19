@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `bun run context <size>` now carries the engine flags each size needs on 8 GiB: `32k` = fp16
+  defaults, `64k` = `--kv q8_0`, `128k` = `--kv q8_0 --kv-block-cache` (attention cache in pinned
+  RAM behind a VRAM ring). Fixes the measured failure `not enough VRAM to grow the attention cache`
+  past ~48k fp16 rows; verified with a 99,249-token prompt (answered correctly, ~497 tok/s prefill,
+  engine cuts to its ring at 64k tokens instead of erroring). 128k stays the default.
 - `bun run context [size]` — show or change the served context size (`32k`/`64k`/`128k`, default
   `128k`): rewrites `--max-context` in the PolyStrata run config, restarts the server and syncs the
   opencode `limit.context`. The engine log confirms e.g. `context 131072 tokens` on an 8 GiB card.

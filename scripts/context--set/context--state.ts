@@ -1,11 +1,20 @@
-// The engine's context size lives in ONE place: the `--max-context N` argument inside the PolyStrata
-// run config JSON (serve/server.py + serve/models.py read it at start; the engine allocates its KV
-// cache from it). `args_written` is left untouched on purpose: PolyStrata treats a difference between
-// `args` and `args_written` as a hand-set override and honours it (serve/server.py #6203).
+// The engine's context tuning lives in ONE place: the PolyStrata run config JSON's `args`
+// (serve/server.py passes them straight to the engine; the engine allocates its KV cache from
+// --max-context and honours --kv / --kv-block-cache). `args_written` is left untouched on purpose:
+// PolyStrata treats a difference between `args` and `args_written` as a hand-set override and honours
+// it (serve/server.py #6203).
 // Caveat: re-running setup.py (bun run model:download / PolyStrata updates) rewrites the config and
-// resets the context to whatever setup chose - re-run `bun run context <size>` after that.
+// resets the tuning - re-run `bun run context <size>` after that.
+//
+// Why the sizes carry KV flags on this 8 GiB card (measured 2026-12-19): fp16 attention rows cost
+// ~32.25 KiB each and the engine FAILED growing the cache past ~48k rows ("88 MiB more; the pool
+// holds 0 MiB"). q8_0 halves the rows; --kv-block-cache moves the whole cache to pinned RAM behind a
+// small VRAM ring - the exact-attention pattern PolyStrata documents for RTX 4060 8 GB at 252K
+// (docs/BASINKV.md, docs/COMMUNITY_BENCHMARKS.md).
 
 import { readFile, writeFile } from "node:fs/promises";
+
+export type EngineTuning = { maxContext: number; kv: string | null; blockCache: boolean };
 
 type RunConfig = { args: string[]; [key: string]: unknown };
 
@@ -20,6 +29,14 @@ export const parseContext = (value: string): number => {
 };
 
 export const formatContext = (tokens: number): string => `${Math.round((tokens / 1024) * 10) / 10}k`;
+
+/** "128k (kv q8_0 + block-cache)" - what a tuning looks like in one line. */
+export const describeTuning = (tuning: EngineTuning): string => {
+  const parts = [formatContext(tuning.maxContext)];
+  if (tuning.kv !== null) parts.push(`kv ${tuning.kv}`);
+  if (tuning.blockCache) parts.push("block-cache");
+  return parts.join(", ");
+};
 
 const readConfig = async (configJson: string): Promise<RunConfig> => {
   let parsed: unknown;
@@ -38,24 +55,71 @@ const readConfig = async (configJson: string): Promise<RunConfig> => {
   return config;
 };
 
-/** The context the engine would start with right now, or null when the config carries no --max-context. */
-export const readMaxContext = async (configJson: string): Promise<number | null> => {
-  const config = await readConfig(configJson);
-  const index = config.args.indexOf("--max-context");
-  if (index < 0 || index + 1 >= config.args.length) return null;
-  const tokens = Number(config.args[index + 1]);
-  return Number.isInteger(tokens) && tokens > 0 ? tokens : null;
+/** The value that follows `flag` in args, or null. */
+const valueAfter = (args: readonly string[], flag: string): string | null => {
+  const index = args.indexOf(flag);
+  return index >= 0 && index + 1 < args.length ? args[index + 1] : null;
 };
 
-/** Rewrite --max-context in the run config (args only, args_written stays as setup left it). Returns the previous value. */
-export const writeMaxContext = async (configJson: string, tokens: number): Promise<number> => {
+/** Rewrite engine flags in the args list: setFlag adds/replaces `flag value` (value null = flag alone),
+ *  removeFlag drops the flag and its value. Both edit args in place and return the new list. */
+const setFlag = (args: string[], flag: string, value: string | null): string[] => {
+  const index = args.indexOf(flag);
+  const pair = value === null ? [flag] : [flag, value];
+  if (index >= 0) {
+    const hadValue = index + 1 < args.length && !args[index + 1].startsWith("--");
+    args.splice(index, hadValue ? 2 : 1, ...pair);
+  } else {
+    args.push(...pair);
+  }
+  return args;
+};
+
+const removeFlag = (args: string[], flag: string): string[] => {
+  const index = args.indexOf(flag);
+  if (index < 0) return args;
+  const hadValue = index + 1 < args.length && !args[index + 1].startsWith("--");
+  args.splice(index, hadValue ? 2 : 1);
+  return args;
+};
+
+/** The tuning the engine would start with right now. Throws only when the config is unusable. */
+export const readTuning = async (configJson: string): Promise<EngineTuning> => {
   const config = await readConfig(configJson);
+  const raw = valueAfter(config.args, "--max-context");
+  const maxContext = raw !== null ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(maxContext) || maxContext <= 0) {
+    throw new Error(`${configJson} has no usable --max-context - run: bun run update:model (setup.py writes it)`);
+  }
+  const kv = valueAfter(config.args, "--kv");
+  return { maxContext, kv: kv !== null && !kv.startsWith("--") ? kv : null, blockCache: config.args.includes("--kv-block-cache") };
+};
+
+/** The context size only - the fallback opencode uses when a config carries no --max-context. */
+export const readMaxContext = async (configJson: string): Promise<number | null> => {
+  try {
+    return (await readTuning(configJson)).maxContext;
+  } catch {
+    return null;
+  }
+};
+
+/** Apply a tuning to the run config (args only, args_written stays as setup left it). Returns the previous tuning. */
+export const writeTuning = async (configJson: string, next: EngineTuning): Promise<EngineTuning> => {
+  const config = await readConfig(configJson);
+  const previous = await readTuning(configJson);
   const index = config.args.indexOf("--max-context");
   if (index < 0 || index + 1 >= config.args.length) {
     throw new Error(`${configJson} has no --max-context argument - run: bun run update:model (setup.py writes it)`);
   }
-  const previous = Number(config.args[index + 1]);
-  config.args[index + 1] = String(tokens);
+  config.args[index + 1] = String(next.maxContext);
+  if (next.kv !== null) setFlag(config.args, "--kv", next.kv);
+  else removeFlag(config.args, "--kv");
+  if (next.blockCache) setFlag(config.args, "--kv-block-cache", null);
+  else removeFlag(config.args, "--kv-block-cache");
   await writeFile(configJson, `${JSON.stringify(config, null, 1)}\n`);
-  return Number.isInteger(previous) && previous > 0 ? previous : 0;
+  return previous;
 };
+
+export const sameTuning = (a: EngineTuning, b: EngineTuning): boolean =>
+  a.maxContext === b.maxContext && a.kv === b.kv && a.blockCache === b.blockCache;
