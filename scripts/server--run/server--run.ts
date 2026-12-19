@@ -82,7 +82,12 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
   const logFd = openSync(logFile, "a");
   // detached:true is what lets the server outlive this CLI: Bun otherwise puts every child in a
   // job object that kills the whole tree when the parent exits (verified empirically - unref() alone
-  // is NOT enough on Windows). stdout/stderr go to the log file descriptor, inherited by the child.
+  // is NOT enough on Windows).
+  // windowsHide:true tames the side effect: on Windows Bun's detached child gets its OWN console,
+  // which pops a visible terminal window on the desktop - and PolyStrata treats a console close as
+  // "stop the model" (CTRL_CLOSE_EVENT), so closing that window silently killed the server (seen
+  // 2026-12-19). Hidden console: server survives, nothing to close by accident, logs still go to
+  // the file descriptor below. Stopping is `bun run server:stop` (taskkill), not closing a window.
   const proc = Bun.spawn([
     python,
     "serve/server.py",
@@ -92,7 +97,7 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
     server.configJson,
     "--port",
     String(server.port),
-  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true });
+  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true, windowsHide: true });
   proc.unref();
   return { pid: proc.pid, proc, logFile };
 };

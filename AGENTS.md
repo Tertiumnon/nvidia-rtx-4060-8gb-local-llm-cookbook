@@ -34,9 +34,11 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
 3. **`server--run` is the only process layer.** Nothing else may `taskkill`, `Bun.spawn` a server or
    poll the API. Liveness during startup is checked against the spawned process, never the port —
    the engine loads for ~a minute before anything binds :8080.
-4. **Spawn detached.** Bun puts children in a job object that kills the tree when the CLI exits;
-   `detached: true` (+ `unref()`) is what makes the server survive. Verified empirically 2026-12-19
-   (Bun 1.4.4, Windows 11) — do not "simplify" it away.
+4. **Spawn detached + hidden.** Bun puts children in a job object that kills the tree when the CLI
+   exits; `detached: true` (+ `unref()`) makes the server survive. But Bun's detached child then gets
+   its **own console**, which shows a terminal window - and PolyStrata stops the model when a console
+   closes, so that window is a loaded gun. `windowsHide: true` hides it. Both flags are required;
+   verified empirically 2026-12-19 (Bun 1.4.4, Windows 11). Stopping is `server:stop`, never a window.
 5. **Fail before destroying.** `assertInstalled` runs before any stop in switch/restart: a broken
    install must never take down a healthy server.
 6. **opencode config is user state.** `setupOpencode` keeps a timestamped `.bak-` before every write,
