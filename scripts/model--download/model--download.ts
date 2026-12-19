@@ -1,0 +1,40 @@
+#!/usr/bin/env bun
+// model--download.ts
+// (Re)install a registry model through PolyStrata's own setup.py, with stdio attached so the
+// download progress, checksum verification and engine build stay visible:
+//   bun run model:download              install/verify the only registry model
+//   bun run model:download <id>         install/verify a specific registry id
+//   bun run update:model:<id>           shortcut defined in package.json
+//
+// Idempotent by design: for --custom-gguf models (Q3_K) setup.py verifies the files in place and
+// rewrites the run config; for catalog sizes it resumes the Hugging Face download. It never starts
+// the server (--no-start) - use `bun run server:start` or `bun run switch <id>` afterwards.
+
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { cli } from "../cli--run/cli--run";
+import { resolveServer } from "../model--switch/model--switch.registry";
+
+const download = async (id: string | undefined): Promise<void> => {
+  const server = resolveServer(id);
+  const python = path.join(server.terminalDir, ".venv", "Scripts", "python.exe");
+  const setupPy = path.join(server.terminalDir, "setup.py");
+  if (!existsSync(python) || !existsSync(setupPy)) {
+    throw new Error(`PolyStrata install missing at ${server.terminalDir} - re-clone https://github.com/simplexai-labs/PolyStrata and run START-HERE.bat once`);
+  }
+  console.log(`installing/verifying ${server.id} (${server.label}) - this can download tens of GB on first run`);
+  const result = Bun.spawnSync([python, ...server.installArgs], {
+    cwd: server.terminalDir,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (!result.success) {
+    throw new Error(`setup.py exited with code ${result.exitCode ?? "unknown"} - the failing step is above; re-run after fixing it`);
+  }
+  console.log(`\n${server.id} installed and verified.`);
+  console.log(`start it:      bun run switch ${server.id}   (starts the server AND syncs opencode)`);
+  console.log(`or start only: bun run server:start`);
+};
+
+await cli(() => download(Bun.argv.slice(2).find((arg) => !arg.startsWith("--"))));

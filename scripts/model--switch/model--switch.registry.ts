@@ -1,0 +1,90 @@
+// The one typed source of truth for what this PC can serve: which models exist, where their files live,
+// how to start/stop/install them, and what the opencode config must say while one of them is up.
+// Every command (switch, download, start/stop/restart, opencode sync) derives from this table.
+//
+// Measured facts on this machine (RTX 4060 Ti 8188 MiB, 32 GB RAM, driver 610.88 / CUDA 13):
+// - Qwen4-35B-A3B-GSQ-RCO-Q3_K on strata-poly: 25-37 tok/s generation, ~19 tok/s prompt processing,
+//   MTP speculative decoding ~76% acceptance; VRAM ~5.6/8.2 GiB, engine RAM ~7.5 GiB working set.
+// - The install is a `--custom-gguf` one: Q3_K is not a PolyStrata catalog size (catalog pins IQ2_S,
+//   Q2_K_XL, IQ3_XXS, IQ3_S), so setup.py verifies the files in place and never re-downloads them.
+// - Shard 2 (the 21.76 GiB PLE/n-gram table) and mmproj-BF16.gguf are HARDLINKS: deleting a directory
+//   entry elsewhere is safe, but never run dedup/move tools that silently replace links with copies.
+// - `D:\Portable\PolyStrata-data\models` is a junction to `D:\Portable\AI_models`: models added later
+//   through PolyStrata setup land in AI_models automatically.
+// - The engine keeps 7 GiB of RAM free for the system (STRATA_RAM_KEEP_GIB) and 640 MiB of VRAM
+//   (--vram-reserve-mib) so WDDM does not page GPU memory to RAM. Do not disable the Windows pagefile:
+//   commit charge (~33 GiB) already exceeds physical RAM.
+
+export type OpencodeModelSpec = {
+  /** The provider key inside opencode.json. Kept as "strata" so existing session history keeps resolving. */
+  providerKey: string;
+  /** Model id as served by the OpenAI-compatible API (the engine's `model_name` from its config JSON). */
+  modelId: string;
+  modelName: string;
+  toolCall: boolean;
+  reasoning: boolean;
+  contextTokens: number;
+  outputTokens: number;
+};
+
+export type LlmServer = {
+  /** Short CLI id: `bun run switch <id>`, `bun run update:model:<id>`. */
+  id: string;
+  label: string;
+  port: number;
+  /** PolyStrata install root and its `terminal` directory (venv, setup.py, engine, config, run script). */
+  polyStrataRoot: string;
+  terminalDir: string;
+  /** Run config written by PolyStrata setup (engine args, log path, port). */
+  configJson: string;
+  /** The generated per-model start script (visible console window; the tooling starts headless instead). */
+  runBat: string;
+  /** Arguments for `setup.py` that (re)install this model: idempotent, `--no-start`, catalog or --custom-gguf. */
+  installArgs: readonly string[];
+  opencode: OpencodeModelSpec;
+  note?: string;
+};
+
+export const servers: readonly LlmServer[] = [
+  {
+    id: "qwen4-q3k",
+    label: "Qwen4-35B-A3B-GSQ-RCO-Q3_K (PolyStrata, strata-poly CUDA engine)",
+    port: 8080,
+    polyStrataRoot: "D:\\Portable\\PolyStrata",
+    terminalDir: "D:\\Portable\\PolyStrata\\terminal",
+    configJson: "D:\\Portable\\PolyStrata\\terminal\\strata-qwen4-qwen4-35b-a3b-gsq-rco-q3_k.json",
+    runBat: "D:\\Portable\\PolyStrata\\terminal\\run-qwen4-qwen4-35b-a3b-gsq-rco-q3_k.bat",
+    installArgs: [
+      "setup.py",
+      "--custom-gguf",
+      "D:\\Portable\\AI_models\\qwen4-gsq-q3_k",
+      "--vision",
+      "no",
+      "--yes",
+      "--no-start",
+    ],
+    opencode: {
+      providerKey: "strata",
+      modelId: "qwen4-35b-a3b-gsq-rco-q3_k",
+      modelName: "Qwen4-35B-A3B GSQ-RCO Q3_K (PolyStrata, local)",
+      toolCall: true,
+      reasoning: true,
+      contextTokens: 32768,
+      outputTokens: 8192,
+    },
+    note: "reasoning model: thoughts arrive in reasoning_content, the answer in content; 3.70 bpw, shard 1 SHA-256 9dfb9b46...54f5, n-gram table 537fac73...ba0e",
+  },
+];
+
+/** Resolve a registry entry by id, or the only entry when there is exactly one and no id was given. */
+export const resolveServer = (id: string | undefined): LlmServer => {
+  if (id !== undefined) {
+    const found = servers.find((server) => server.id === id);
+    if (found === undefined) {
+      throw new Error(`unknown model "${id}" - known ids: ${servers.map((server) => server.id).join(", ")}`);
+    }
+    return found;
+  }
+  if (servers.length === 1) return servers[0];
+  throw new Error(`which model? pass one of: ${servers.map((server) => server.id).join(", ")}`);
+};

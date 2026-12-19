@@ -1,0 +1,51 @@
+# nvidia-rtx-4060-8gb-local-llm-cookbook
+
+Local LLM serving on this PC (RTX 4060 Ti 8 GB, 32 GB RAM): one command to switch, download,
+start, stop or restart the model, and the [opencode](https://opencode.ai) config is rewritten
+automatically when the served model changes. Built on
+[PolyStrata](https://github.com/simplexai-labs/PolyStrata) (strata-poly CUDA engine).
+
+Everything runs **locally** — no SSH, no remote server. Install layout lives in `D:\Portable`
+(see `docs/USAGE_POLYSTRATA.md` for the full picture).
+
+## Requirements
+
+- [Bun](https://bun.sh) ≥ 1.4 (`bun install` once to fetch dev dependencies)
+- The PolyStrata install at `D:\Portable\PolyStrata` and models at `D:\Portable\AI_models`
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `bun run switch` | Make the registry model the served one **and sync opencode** (idempotent: re-syncs if already serving) |
+| `bun run switch:list` | Show every registry model with its live status (stopped / loading / ready) |
+| `bun run switch <id>` | Switch to a specific registry id |
+| `bun run model:download [id]` | (Re)install a model through PolyStrata `setup.py` — downloads catalog sizes, verifies `--custom-gguf` models in place |
+| `bun run update:model:qwen4-q3k` | Shortcut for the model installed on this PC |
+| `bun run server:start [id]` | Start the server headless (log: `.run/server-<id>.log`), wait until the API answers |
+| `bun run server:stop` | Stop every server this registry knows about |
+| `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
+| `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
+| `bun run typecheck` | `tsc --noEmit` |
+
+## How a switch works
+
+1. **Files first** — the model shards the run config points at must exist (a broken install never
+   takes down a healthy server).
+2. **Stop everything** — one server owns the 8 GiB GPU; `taskkill /F /T` clears the old process tree.
+3. **Start detached** — the server outlives the CLI (Bun kills non-detached children on exit);
+   stdout/stderr land in `.run/server-<id>.log`.
+4. **Wait for ready** — poll `/v1/models` (1–3 min on a cold boot), fail fast with a log tail if the
+   process dies.
+5. **Sync opencode** — rewrite `~/.config/opencode/opencode.json` (provider baseURL, models map,
+   `model`/`small_model`), keeping the previous file as `opencode.json.bak-<timestamp>`.
+
+## Adding a model
+
+Edit `scripts/model--switch/model--switch.registry.ts` — the one typed source of truth. Each entry
+carries the PolyStrata install paths, the `setup.py` arguments and the opencode model spec; every
+command derives from it. See `AGENTS.md` for the full rules.
+
+## Docs
+
+- `docs/USAGE_POLYSTRATA.md` — install layout, manual start/stop, API usage, troubleshooting, SHA-256s
