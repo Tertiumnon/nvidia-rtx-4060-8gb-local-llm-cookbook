@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // server--stop.ts
-// Stop every LLM server this registry knows about (taskkill the process tree: python wrapper +
-// strata-poly.exe engine). Idempotent: nothing running is not an error.
+// Stop every LLM server this registry knows about (SIGTERM the process tree: python wrapper +
+// strata-poly engine; SIGKILL for stragglers). Idempotent: nothing running is not an error.
 //   bun run server:stop
 
 import { cli } from "../cli--run/cli--run";

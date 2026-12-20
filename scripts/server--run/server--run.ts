@@ -1,10 +1,11 @@
 // The only way a command touches an LLM server process on this PC: start it headless (log to .run/),
-// stop it (taskkill the listener tree), and ask whether it is ready. Commands stay thin; everything
-// about processes, ports and readiness lives here so the behaviour cannot drift between them.
+// stop it (SIGTERM the listener's process tree, SIGKILL stragglers), and ask whether it is ready.
+// Commands stay thin; everything about processes, ports and readiness lives here so the behaviour
+// cannot drift between them.
 //
 // One server owns the GPU at a time on this 8 GiB card: `stopAll` before every start keeps that true.
 
-import { existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Subprocess } from "bun";
 import type { LlmServer } from "../model--switch/model--switch.registry";
@@ -22,34 +23,78 @@ export type ServerStatus =
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Pids of processes LISTENING on the port, parsed from `netstat -ano` (Windows, IPv4+IPv6, deduplicated). */
+/** Pids of processes LISTENING on the port, parsed from `ss -tlnp` (Linux, IPv4+IPv6, deduplicated). */
 export const listeningPids = (port: number): number[] => {
-  const result = Bun.spawnSync(["netstat", "-ano", "-p", "tcp"]);
-  if (!result.success) throw new Error("netstat failed - cannot inspect listening ports");
+  const result = Bun.spawnSync(["ss", "-tlnp"]);
+  if (!result.success) throw new Error("ss failed - cannot inspect listening ports");
   const pids = new Set<number>();
   for (const line of result.stdout.toString().split("\n")) {
     const columns = line.trim().split(/\s+/);
-    if (columns.length >= 5 && columns[0] === "TCP" && columns[3] === "LISTENING") {
-      const address = columns[1];
-      if (address.endsWith(`:${port}`) || address.includes(`]:${port}`)) {
-        const pid = Number(columns[columns.length - 1]);
-        if (Number.isInteger(pid) && pid > 0) pids.add(pid);
-      }
+    // State Recv-Q Send-Q Local-addr Peer-addr users:(("python",pid=NNN,fd=N))
+    if (columns.length < 5 || columns[0] !== "LISTEN") continue;
+    if (!columns[3].endsWith(`:${port}`)) continue;
+    for (const match of line.matchAll(/pid=(\d+)/g)) {
+      const pid = Number(match[1]);
+      if (Number.isInteger(pid) && pid > 0) pids.add(pid);
     }
   }
   return [...pids];
 };
 
-/** Kill the process tree owning the port (the python wrapper AND its strata-poly.exe engine). */
-const killPids = async (pids: readonly number[]): Promise<void> => {
-  for (const pid of pids) {
-    const result = Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(pid)]);
-    const text = result.stdout.toString() + result.stderr.toString();
-    // "process not found" means it exited between netstat and taskkill - that is success, not failure.
-    if (!result.success && !/not found/i.test(text)) {
-      throw new Error(`taskkill /F /T /PID ${pid} failed: ${text.trim()} - try an elevated terminal`);
+/** All descendant pids of `pid`, read from /proc - the strata-poly engine is a child of the python
+ *  wrapper and sets its own process group, so killing by process group is not enough. */
+const descendants = (pid: number): number[] => {
+  const found: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const child = Number(entry);
+    try {
+      // ppid is field 4 of /proc/<pid>/stat, but comm (field 2) can contain spaces and parentheses:
+      // split after the LAST ')' instead of by whitespace.
+      const stat = readFileSync(`/proc/${child}/stat`, "utf8");
+      const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      if (ppid === pid) found.push(child, ...descendants(child));
+    } catch {
+      // process exited between readdir and read - it is gone, which is fine
     }
   }
+  return found;
+};
+
+/** True while `pid` exists and is not a zombie (zombies keep a /proc entry until reaped). */
+const pidAlive = (pid: number): boolean => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z";
+  } catch {
+    return false;
+  }
+};
+
+const signalTree = (root: number, signal: NodeJS.Signals): void => {
+  for (const pid of [root, ...descendants(root)]) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // already gone - that is success, not failure
+    }
+  }
+};
+
+/** Kill the process tree owning the port (the python wrapper AND its strata-poly engine): SIGTERM
+ *  first so the engine can release VRAM and flush its log, SIGKILL for whatever ignores it. */
+const killPids = async (pids: readonly number[]): Promise<void> => {
+  for (const pid of pids) signalTree(pid, "SIGTERM");
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (pids.every((pid) => !pidAlive(pid))) return;
+    await sleep(1000);
+  }
+  for (const pid of pids) signalTree(pid, "SIGKILL");
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (pids.every((pid) => !pidAlive(pid))) return;
+    await sleep(1000);
+  }
+  throw new Error("port processes survived SIGKILL - check: ps aux | grep strata-poly");
 };
 
 export const stopPort = async (port: number): Promise<number[]> => {
@@ -60,7 +105,7 @@ export const stopPort = async (port: number): Promise<number[]> => {
     if (listeningPids(port).length === 0) return pids;
     await sleep(1000);
   }
-  throw new Error(`port ${port} is still held after taskkill - a process ignored the kill; check Task Manager`);
+  throw new Error(`port ${port} is still held after SIGKILL - a process ignored the kill; check: ps aux | grep strata`);
 };
 
 /** Stop every server this registry knows about. Returns the ports that were actually running. */
@@ -73,9 +118,9 @@ export const stopAll = async (servers: readonly LlmServer[]): Promise<number[]> 
 };
 
 export const startServer = (server: LlmServer): { pid: number; proc: Subprocess; logFile: string } => {
-  const python = path.join(server.terminalDir, ".venv", "Scripts", "python.exe");
+  const python = path.join(server.terminalDir, ".venv", "bin", "python");
   if (!existsSync(python)) {
-    throw new Error(`missing venv at ${python} - run D:\\Portable\\PolyStrata\\START-HERE.bat once, or re-run this command after a reboot of the install`);
+    throw new Error(`missing venv at ${python} - run ${server.polyStrataRoot}/setup.sh once (it is idempotent and resumes)`);
   }
   if (!existsSync(server.configJson)) {
     throw new Error(`${server.id}: missing run config ${server.configJson} - run: bun run update:model:${server.id}`);
@@ -83,14 +128,9 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
   mkdirSync(RUN_DIR, { recursive: true });
   const logFile = path.join(RUN_DIR, `server-${server.id}.log`);
   const logFd = openSync(logFile, "a");
-  // detached:true is what lets the server outlive this CLI: Bun otherwise puts every child in a
-  // job object that kills the whole tree when the parent exits (verified empirically - unref() alone
-  // is NOT enough on Windows).
-  // windowsHide:true tames the side effect: on Windows Bun's detached child gets its OWN console,
-  // which pops a visible terminal window on the desktop - and PolyStrata treats a console close as
-  // "stop the model" (CTRL_CLOSE_EVENT), so closing that window silently killed the server (seen
-  // 2026-12-19). Hidden console: server survives, nothing to close by accident, logs still go to
-  // the file descriptor below. Stopping is `bun run server:stop` (taskkill), not closing a window.
+  // detached:true puts the server in its own session so it outlives this CLI and survives a terminal
+  // hangup (SIGHUP) - on Linux that is all the detachment is for; there is no job object and no
+  // console window to hide. Stopping is `bun run server:stop` (SIGTERM tree), not closing a window.
   const proc = Bun.spawn([
     python,
     "serve/server.py",
@@ -100,9 +140,9 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
     server.configJson,
     "--port",
     String(server.port),
-  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true, windowsHide: true,
+  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true,
     // Python block-buffers stdout to a file; a server killed mid-boot then leaves the log empty and
-    // the failure undiagnosable (seen 2026-12-19). Unbuffered = every crash reason reaches the log.
+    // the failure undiagnosable. Unbuffered = every crash reason reaches the log.
     env: { ...process.env, PYTHONUNBUFFERED: "1" } });
   proc.unref();
   return { pid: proc.pid, proc, logFile };
@@ -133,11 +173,10 @@ export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: st
   throw new Error(`server not ready after ${Math.round(timeoutMs / 60000)} min (${lastError}) - last log lines:\n${logTail(logFile)}`);
 };
 
-/** exitCode covers a tracked child; tasklist covers a detached one Bun stopped tracking after unref(). */
+/** exitCode covers a tracked child; the /proc check covers a detached one Bun stopped tracking after unref(). */
 const processAlive = (proc: Subprocess): boolean => {
   if (proc.exitCode !== null) return false;
-  const result = Bun.spawnSync(["tasklist", "/FI", `PID eq ${proc.pid}`]);
-  return result.stdout.toString().includes(String(proc.pid));
+  return pidAlive(proc.pid);
 };
 
 const logTail = (logFile: string, lines = 15): string => {
@@ -171,7 +210,8 @@ export const readyEndpoint = async (server: LlmServer): Promise<{ base: string; 
 };
 
 /** Fail BEFORE stopping a running server when the model files are not installed: read the config's
- *  --model path and require shard 1 and its -00002-of-00002 sibling (hardlinks can be broken by copy tools). */
+ *  --model path and require shard 1 and its -00002-of-00002 sibling (the n-gram table is hardlinked
+ *  into each size folder and a copy tool can break the link). */
 export const assertInstalled = (server: LlmServer): void => {
   let config: { args?: string[] };
   try {
@@ -186,7 +226,7 @@ export const assertInstalled = (server: LlmServer): void => {
   }
   const shardTwo = modelFile.replace(/-\d{5}-of-\d{5}\.gguf$/, "-00002-of-00002.gguf");
   if (!existsSync(shardTwo)) {
-    throw new Error(`${server.id}: shard 2 missing (${shardTwo}) - the n-gram table hardlink was broken; re-run: bun run update:model:${server.id}`);
+    throw new Error(`${server.id}: shard 2 missing (${shardTwo}) - the n-gram table was removed or its hardlink broken; re-run: bun run update:model:${server.id}`);
   }
   try {
     statSync(modelFile);

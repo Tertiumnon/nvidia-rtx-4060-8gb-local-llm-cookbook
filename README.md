@@ -1,17 +1,19 @@
 # nvidia-rtx-4060-8gb-local-llm-cookbook
 
-Local LLM serving on this PC (RTX 4060 Ti 8 GB, 32 GB RAM): one command to switch, download,
-start, stop or restart the model, and the [opencode](https://opencode.ai) config is rewritten
-automatically when the served model changes. Built on
+Local LLM serving on this PC (CachyOS Linux, RTX 4060 Ti 8 GB, 32 GB RAM): one command to switch,
+download, start, stop or restart the model, and the [opencode](https://opencode.ai) config is
+rewritten automatically when the served model changes. Built on
 [PolyStrata](https://github.com/simplexai-labs/PolyStrata) (strata-poly CUDA engine).
 
-Everything runs **locally** — no SSH, no remote server. Install layout lives in `D:\Portable`
+Everything runs **locally** — no SSH, no remote server. The PolyStrata install lives in
+`~/PolyStrata` (checked out at a release tag) and the model files in `~/PolyStrata-data`
 (see `docs/USAGE_POLYSTRATA.md` for the full picture).
 
 ## Requirements
 
 - [Bun](https://bun.sh) ≥ 1.4 (`bun install` once to fetch dev dependencies)
-- The PolyStrata install at `D:\Portable\PolyStrata` and models at `D:\Portable\AI_models`
+- The PolyStrata install at `~/PolyStrata` (on a release tag — `main` can be ahead of the latest
+  release and then setup wants to compile locally) and models at `~/PolyStrata-data/models`
 
 ## Commands
 
@@ -20,8 +22,8 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 | `bun run switch` | Make the registry model the served one **and sync opencode** (idempotent: re-syncs if already serving) |
 | `bun run switch:list` | Show every registry model with its live status (stopped / loading / ready) |
 | `bun run switch <id>` | Switch to a specific registry id |
-| `bun run model:download [id]` | (Re)install a model through PolyStrata `setup.py` — downloads catalog sizes, verifies `--custom-gguf` models in place |
-| `bun run update:model:qwen4-q3k` | Shortcut for the model installed on this PC |
+| `bun run model:download [id]` | (Re)install a model through PolyStrata `setup.py` — catalog sizes verify in place (checksums, resumable) |
+| `bun run update:model:qwen4-iq3xxs` | Shortcut for the model installed on this PC |
 | `bun run server:start [id]` | Start the server headless (log: `.run/server-<id>.log`), wait until the API answers |
 | `bun run server:stop` | Stop every server this registry knows about |
 | `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
@@ -35,9 +37,10 @@ Everything runs **locally** — no SSH, no remote server. Install layout lives i
 
 1. **Files first** — the model shards the run config points at must exist (a broken install never
    takes down a healthy server).
-2. **Stop everything** — one server owns the 8 GiB GPU; `taskkill /F /T` clears the old process tree.
-3. **Start detached** — the server outlives the CLI (Bun kills non-detached children on exit);
-   stdout/stderr land in `.run/server-<id>.log`.
+2. **Stop everything** — one server owns the 8 GiB GPU; `SIGTERM` to the port listener's process
+   tree (python wrapper + engine), `SIGKILL` for stragglers.
+3. **Start detached** — the server runs in its own session (`detached` + `unref`) so it outlives the
+   CLI and a terminal hangup; stdout/stderr land in `.run/server-<id>.log`.
 4. **Wait for ready** — poll `/v1/models` (1–3 min on a cold boot), fail fast with a log tail if the
    process dies.
 5. **Sync opencode** — rewrite `~/.config/opencode/opencode.json` (provider baseURL, models map,
@@ -82,13 +85,15 @@ bun run context          # current tuning + allowed sizes
 bun run context 64k      # rewrite config, restart, sync opencode
 ```
 
-Why the flags: measured on this card, fp16 attention rows (~32 KiB each) **fail to grow past ~48k
-tokens** (`not enough VRAM to grow the attention cache`). q8_0 halves the rows; `--kv-block-cache`
-is PolyStrata's documented exact-attention pattern for RTX 4060 8 GB (their benchmarks run 252K on
-this card class). `--kv-block-stage-above 0` matters for agent sessions: in staged mode (default)
-the engine still tries to grow the VRAM cache once a reused-prefix conversation crosses the 64k cut
-and errors out; with `0` the block cache is used from the start and that growth path never runs.
-Verified: an 86k-token conversation with prefix reuse answered in 14 s with zero VRAM errors.
+Why the flags: measured on this card class, fp16 attention rows (~32 KiB each) **fail to grow past
+~48k tokens** (`not enough VRAM to grow the attention cache`). q8_0 halves the rows;
+`--kv-block-cache` is PolyStrata's documented exact-attention pattern for RTX 4060 8 GB (their
+benchmarks run 252K on this card class). `--kv-block-stage-above 0` matters for agent sessions: in
+staged mode (default) the engine still tries to grow the VRAM cache once a reused-prefix conversation
+crosses the 64k cut and errors out; with `0` the block cache is used from the start and that growth
+path never runs. Verified: an 86k-token conversation with prefix reuse answered in 14 s with zero
+VRAM errors. The measurements carry over from the same GPU model on the previous Windows host; the
+128k start + speed benchmark were re-verified on this Linux host (2026-12-20).
 
 A reinstall (`bun run update:model`, PolyStrata updates) rewrites the run config and resets the
 tuning — re-run `bun run context 128k` afterwards. Longer context still means slower prefill on

@@ -8,7 +8,7 @@
     "switch": "bun scripts/model--switch/model--switch.ts",
     "switch:list": "bun scripts/model--switch/model--switch.ts --list",
     "model:download": "bun scripts/model--download/model--download.ts",
-    "update:model:qwen4-q3k": "bun scripts/model--download/model--download.ts qwen4-q3k",
+    "update:model:qwen4-iq3xxs": "bun scripts/model--download/model--download.ts qwen4-iq3xxs",
     "server:start": "bun scripts/server--start/server--start.ts",
     "server:stop": "bun scripts/server--stop/server--stop.ts",
     "server:restart": "bun scripts/server--restart/server--restart.ts",

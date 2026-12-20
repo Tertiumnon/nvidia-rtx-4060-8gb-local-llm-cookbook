@@ -6,9 +6,9 @@
 //   bun run model:download <id>         install/verify a specific registry id
 //   bun run update:model:<id>           shortcut defined in package.json
 //
-// Idempotent by design: for --custom-gguf models (Q3_K) setup.py verifies the files in place and
-// rewrites the run config; for catalog sizes it resumes the Hugging Face download. It never starts
-// the server (--no-start) - use `bun run server:start` or `bun run switch <id>` afterwards.
+// Idempotent by design: for catalog sizes setup.py verifies the files in place (checksums + sizes,
+// resumable) and rewrites the run config; it never re-downloads what is already on disk. It never
+// starts the server (--no-start) - use `bun run server:start` or `bun run switch <id>` afterwards.
 
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -17,10 +17,10 @@ import { resolveServer } from "../model--switch/model--switch.registry";
 
 const download = async (id: string | undefined): Promise<void> => {
   const server = resolveServer(id);
-  const python = path.join(server.terminalDir, ".venv", "Scripts", "python.exe");
+  const python = path.join(server.terminalDir, ".venv", "bin", "python");
   const setupPy = path.join(server.terminalDir, "setup.py");
   if (!existsSync(python) || !existsSync(setupPy)) {
-    throw new Error(`PolyStrata install missing at ${server.terminalDir} - re-clone https://github.com/simplexai-labs/PolyStrata and run START-HERE.bat once`);
+    throw new Error(`PolyStrata install missing at ${server.terminalDir} - re-clone https://github.com/simplexai-labs/PolyStrata, check out a release tag and run ./setup.sh --check once`);
   }
   console.log(`installing/verifying ${server.id} (${server.label}) - this can download tens of GB on first run`);
   const result = Bun.spawnSync([python, ...server.installArgs], {

@@ -4,10 +4,10 @@ Conventions for agents working in this repo. Read before changing anything under
 
 ## What this is
 
-Local Windows tooling (Bun + TypeScript) for one PC: an RTX 4060 Ti 8 GB running local LLMs via
-PolyStrata. Unlike the Arc B60 cookbook (which drives a remote server over SSH), **everything here
-runs locally** — there is no `server/` mirror and no SSH layer. Processes, ports and readiness are
-managed through `scripts/server--run/` only.
+Local Linux tooling (Bun + TypeScript, CachyOS) for one PC: an RTX 4060 Ti 8 GB running local LLMs
+via PolyStrata. Unlike the Arc B60 cookbook (which drives a remote server over SSH), **everything
+here runs locally** — there is no `server/` mirror and no SSH layer. Processes, ports and readiness
+are managed through `scripts/server--run/` only.
 
 ## Layout
 
@@ -35,14 +35,13 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
    must not hardcode paths, ports or model ids — derive from the entry.
 2. **`cli--run` ends every command.** Wrap the body in `cli(async () => ...)`; throw `Error` with a
    fix hint (`- run: bun run update:model:<id>`). No stack traces, no debug logging.
-3. **`server--run` is the only process layer.** Nothing else may `taskkill`, `Bun.spawn` a server or
-   poll the API. Liveness during startup is checked against the spawned process, never the port —
-   the engine loads for ~a minute before anything binds :8080.
-4. **Spawn detached + hidden.** Bun puts children in a job object that kills the tree when the CLI
-   exits; `detached: true` (+ `unref()`) makes the server survive. But Bun's detached child then gets
-   its **own console**, which shows a terminal window - and PolyStrata stops the model when a console
-   closes, so that window is a loaded gun. `windowsHide: true` hides it. Both flags are required;
-   verified empirically 2026-12-19 (Bun 1.4.4, Windows 11). Stopping is `server:stop`, never a window.
+3. **`server--run` is the only process layer.** Nothing else may kill processes, `Bun.spawn` a
+   server or poll the API. Liveness during startup is checked against the spawned process, never the
+   port — the engine loads for ~a minute before anything binds :8080.
+4. **Spawn detached.** On Linux `detached: true` (+ `unref()`) puts the server in its own session so
+   it survives the CLI exiting and terminal hangups (SIGHUP); there is no job object and no console
+   window to hide. Stopping is `server:stop` — `SIGTERM` to the port listener's process tree
+   (python wrapper + engine, via /proc), `SIGKILL` for stragglers. Never kill a window or a bare pid.
 5. **Fail before destroying.** `assertInstalled` runs before any stop in switch/restart: a broken
    install must never take down a healthy server.
 6. **opencode config is user state.** `setupOpencode` keeps a timestamped `.bak-` before every write,
@@ -67,10 +66,17 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
 ## Machine facts (measured, do not guess)
 
 - RTX 4060 Ti **8188 MiB** (not 12+); docs recommending ≥12 GB models need the engine's RAM offload.
-- Qwen4-35B-A3B-GSQ-RCO-Q3_K: 25–37 tok/s generation, ~76% MTP draft acceptance, VRAM ~5.6/8.2 GiB.
-- Model shards live in `D:\Portable\AI_models`; `PolyStrata-data\models` is a **junction** to it.
-- Shard 2 and mmproj are **hardlinks** — copy tools that replace links with copies double disk use.
-- Do not disable the Windows pagefile: commit charge (~33 GiB) exceeds physical RAM (32 GB).
+- CachyOS Linux; driver 620.85.02, CUDA UMD 13.5. strata-poly is a **prebuilt** CUDA 13.0 binary
+  (sm_75–sm_120) downloaded by setup — the checkout must sit on a release tag
+  (`v0.2.20-poly.16`); `main` can be ahead of the latest release and then setup stops and wants to
+  compile locally (needs the CUDA Toolkit + sudo, which this box cannot do).
+- Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS: 63–76 tok/s generation (avg ~70), TTFT ~70 ms warm, prefill
+  ~410 tok/s — measured 2026-12-20 on this host at 128k context (`test-results/`).
+- Model shards live in `~/PolyStrata-data/models/qwen4-gsq-IQ3_XXS`; shard 2 (the Q8_0 n-gram table,
+  21.76 GB) is **hardlinked** across the family's size folders — copy tools that replace links with
+  copies double disk use.
+- Do not disable swap: the engine's working set plus mmap'd GGUF file cache exceeds the 31 GiB of
+  physical RAM.
 - The model is a reasoning model: `reasoning_content` (thoughts) vs `content` (answer).
 
 ## Commit style

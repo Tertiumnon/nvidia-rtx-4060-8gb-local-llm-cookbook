@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Ported from Windows to this Linux box** (CachyOS, `~/PolyStrata` at release tag
+  `v0.2.20-poly.16`): registry entry replaced with the catalog-installed `qwen4-iq3xxs`
+  (`~/PolyStrata-data/models/qwen4-gsq-IQ3_XXS`, config/run-script paths, `installArgs` =
+  `setup.py --family qwen4-gsq --model IQ3_XXS --yes --no-start`, opencode model id
+  `qwen4-35b-a3b-gsq-rco-iq3_xxs`); `runBat` → `runScript`. Process layer rewritten for Linux:
+  `ss -tlnp` instead of `netstat -ano`, /proc tree-walk + SIGTERM/SIGKILL instead of
+  `taskkill /F /T` (the engine sets its own process group), `/proc` liveness instead of `tasklist`,
+  `.venv/bin/python` instead of `.venv\Scripts\python.exe`, no `windowsHide` (no console window on
+  Linux; `detached` + `unref` = own session, survives hangups). Docs (README, AGENTS.md,
+  `docs/USAGE_POLYSTRATA.md`) rewritten for Linux paths/commands and this machine's facts
+  (driver 620.85.02, prebuilt CUDA 13.0 engine, swap-not-pagefile, hardlinked n-gram table,
+  IQ3_XXS SHA-256s). `update:model:qwen4-q3k` → `update:model:qwen4-iq3xxs`.
+
 - `scripts/` refactor, no command surface change: endpoint URLs are built in one place
   (`server--run` exports `apiBase`/`readyEndpoint`, replacing the duplicated `apiFor` in both test
   scripts), the quality suite's verdict logic moved to `model--quality.judge.ts`, the "which model?"
