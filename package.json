@@ -2,7 +2,7 @@
   "name": "nvidia-rtx-4060-8gb-local-llm-cookbook",
   "version": "1.0.0",
   "private": true,
-  "description": "Local LLM serving on an RTX 4060 Ti 8 GB PC: PolyStrata model switch, download, server start/stop/restart, opencode config sync.",
+  "description": "Local LLM serving on an RTX 4060 Ti 8 GB PC: PolyStrata model switch, download, server start/stop/restart, opencode + pi config sync.",
   "type": "module",
   "scripts": {
     "switch": "bun scripts/model--switch/model--switch.ts",
@@ -13,6 +13,7 @@
     "server:stop": "bun scripts/server--stop/server--stop.ts",
     "server:restart": "bun scripts/server--restart/server--restart.ts",
     "opencode": "bun scripts/opencode--setup/opencode--setup.ts",
+    "pi": "bun scripts/pi--setup/pi--setup.ts",
     "context": "bun scripts/context--set/context--set.ts",
     "test:model:speed": "bun scripts/model--test/model--test.ts",
     "test:model:quality": "bun scripts/model--quality/model--quality.ts",

@@ -23,6 +23,7 @@ scripts/
   model--test/model--test.ts            speed benchmark (TTFT, tok/s, prefill probe)
   model--quality/model--quality.ts      pass/fail suite (+ model--quality.tasks.ts, model--quality.judge.ts)
   opencode--setup/opencode--setup.ts    rewrite ~/.config/opencode/opencode.json (exports setupOpencode)
+  pi--setup/pi--setup.ts                rewrite ~/.pi/agent/models.json + settings.json (exports setupPi)
   server--start|stop|restart/           thin wrappers over server--run
 ```
 
@@ -44,9 +45,11 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
    (python wrapper + engine, via /proc), `SIGKILL` for stragglers. Never kill a window or a bare pid.
 5. **Fail before destroying.** `assertInstalled` runs before any stop in switch/restart: a broken
    install must never take down a healthy server.
-6. **opencode config is user state.** `setupOpencode` keeps a timestamped `.bak-` before every write,
-   preserves unknown keys and any existing `apiKey`, and replaces only the served provider's models
-   map plus the top-level `model`/`small_model`.
+6. **Agent configs are user state.** `setupOpencode`/`setupPi` keep timestamped `.bak-` copies before
+   every write, preserve unknown keys and any existing API key, and replace only the served
+   provider's entry plus the selection keys (`model`/`small_model` for opencode, `defaultProvider`/
+   `defaultModel` for pi). pi and its packaged pi-bolt build share `~/.pi/agent`, so one write covers
+   both.
 7. **Strict TS, no `any`.** `tsc --noEmit` (via `bun run typecheck`) must pass. Explicit return types
    on exported functions. Discriminated unions over optional fields.
 8. **Logs go to `.run/`** (gitignored). Never write scratch files into the repo root.

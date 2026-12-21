@@ -30,6 +30,16 @@ export type OpencodeModelSpec = {
   outputTokens: number;
 };
 
+/** The pi coding agent's view of a model (~/.pi/agent/models.json + settings.json; the packaged
+ *  pi-bolt build shares that agent dir). Provider key stays "strata" like opencode's. */
+export type PiModelSpec = {
+  providerKey: string;
+  modelId: string;
+  modelName: string;
+  reasoning: boolean;
+  outputTokens: number;
+};
+
 /** One extra engine flag beyond --max-context/--kv/--kv-block-cache: `value: null` = bare flag. */
 export type EngineFlag = { flag: string; value: string | null };
 
@@ -68,6 +78,7 @@ export type LlmServer = {
   /** Context size a fresh install should use; the live value lives in the run config's --max-context. */
   defaultContext: number;
   opencode: OpencodeModelSpec;
+  pi: PiModelSpec;
   note?: string;
 };
 
@@ -129,6 +140,13 @@ export const servers: readonly LlmServer[] = [
       reasoning: true,
       outputTokens: 8192,
     },
+    pi: {
+      providerKey: "strata",
+      modelId: "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+      modelName: "Qwen4-35B-A3B GSQ-RCO IQ3_XXS (PolyStrata, local)",
+      reasoning: true,
+      outputTokens: 8192,
+    },
     // The GGUF is trained at 262144 context. The KV flags were measured on this GPU class (RTX 4060 Ti
     // 8 GiB): fp16 attention rows (~32.25 KiB each) fail to grow past ~48k tokens; q8_0 halves the rows;
     // --kv-block-cache moves the whole cache to pinned RAM (PolyStrata's documented 4060-8GB pattern) -
@@ -187,6 +205,13 @@ export const servers: readonly LlmServer[] = [
       modelId: "qwen4-35b-a3b-chiseled-rco-imatrix-4.0bpw-trimmed",
       modelName: "Qwen4-35B-A3B Chiseled RCO Imatrix 4.0bpw (PolyStrata, local)",
       toolCall: true,
+      reasoning: true,
+      outputTokens: 8192,
+    },
+    pi: {
+      providerKey: "strata",
+      modelId: "qwen4-35b-a3b-chiseled-rco-imatrix-4.0bpw-trimmed",
+      modelName: "Qwen4-35B-A3B Chiseled RCO Imatrix 4.0bpw (PolyStrata, local)",
       reasoning: true,
       outputTokens: 8192,
     },

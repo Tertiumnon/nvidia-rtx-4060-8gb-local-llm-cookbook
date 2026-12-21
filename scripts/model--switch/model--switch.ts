@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // model--switch.ts
-// Make one registry model the served one and sync the opencode config to it:
-//   bun run switch            switch to the only/active model (idempotent: re-syncs opencode)
+// Make one registry model the served one and sync the opencode + pi configs to it:
+//   bun run switch            switch to the only/active model (idempotent: re-syncs the configs)
 //   bun run switch <id>       switch to a specific registry id
 //   bun run switch:list       show every registry model with its live status
 // Order matters: files are checked BEFORE anything is stopped, so a broken install never takes
@@ -9,6 +9,7 @@
 
 import { cli } from "../cli--run/cli--run";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
+import { setupPi } from "../pi--setup/pi--setup";
 import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady, type ServerStatus } from "../server--run/server--run";
 import { resolveServer, servers, whichModelHint, type LlmServer } from "./model--switch.registry";
 
@@ -29,8 +30,10 @@ const list = async (): Promise<void> => {
 
 const syncAndReport = async (server: LlmServer, modelId: string): Promise<void> => {
   const { file, backup } = await setupOpencode(server);
+  const pi = await setupPi(server);
   console.log(`ready: ${apiBase(server)}  (model ${modelId})`);
   console.log(`opencode synced: ${file}${backup !== null ? ` (backup ${backup})` : ""}`);
+  console.log(`pi synced: ${pi.modelsFile}${pi.backups.length > 0 ? ` (backups ${pi.backups.length})` : ""}`);
   console.log("note: reasoning model - thoughts arrive in reasoning_content, the answer in content");
 };
 
@@ -39,7 +42,7 @@ const switchTo = async (id: string | undefined): Promise<void> => {
   assertInstalled(server);
   const status = await serverStatus(server);
   if (status.state === "ready" && status.modelId === server.opencode.modelId) {
-    console.log(`${server.id} is already serving on port ${server.port} - re-syncing opencode only`);
+    console.log(`${server.id} is already serving on port ${server.port} - re-syncing the configs only`);
     await syncAndReport(server, status.modelId);
     return;
   }

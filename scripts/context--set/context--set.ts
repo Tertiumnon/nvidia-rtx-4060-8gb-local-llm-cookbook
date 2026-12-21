@@ -2,7 +2,7 @@
 // context--set.ts
 // Change the served model's context size (and the engine flags each size needs on this 8 GiB card):
 //   bun run context              show the current tuning, the allowed sizes and the default
-//   bun run context 128k         set 128k: rewrite the run config, restart, sync opencode
+//   bun run context 128k         set 128k: rewrite the run config, restart, sync opencode + pi
 //   bun run context 64k <id>     set it for a specific registry id
 // Sizes and their engine flags live in the registry entry (contexts / defaultContext): bigger
 // contexts need quantized KV (fp16 attention rows cannot grow past ~48k tokens on this card);
@@ -15,6 +15,7 @@ import { cli } from "../cli--run/cli--run";
 import { describeTuning, formatContext, parseContext, readTuning, sameTuning, writeTuning, type EngineTuning } from "./context--state";
 import { resolveServer, servers, type ContextChoice } from "../model--switch/model--switch.registry";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
+import { setupPi } from "../pi--setup/pi--setup";
 import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
 
 const tuningOf = (choice: ContextChoice): EngineTuning => ({ maxContext: choice.tokens, kv: choice.kv ?? null, blockCache: choice.blockCache ?? false, stageAbove: choice.stageAbove ?? null, extras: choice.flags ?? [] });
@@ -48,9 +49,11 @@ await cli(async (): Promise<void> => {
   const previous = await readTuning(server.configJson, knownFlags);
   const next = tuningOf(choice);
   if (sameTuning(previous, next)) {
-    console.log(`${server.id} is already at ${describeTuning(next)} - re-syncing opencode only`);
+    console.log(`${server.id} is already at ${describeTuning(next)} - re-syncing the configs only`);
     const { file } = await setupOpencode(server, tokens);
+    const pi = await setupPi(server, tokens);
     console.log(`opencode synced: ${file}`);
+    console.log(`pi synced: ${pi.modelsFile}`);
     return;
   }
 
@@ -63,6 +66,8 @@ await cli(async (): Promise<void> => {
   console.log(`log: ${logFile}`);
   const modelId = await waitReady(server, proc, logFile);
   const { file } = await setupOpencode(server, tokens);
+  const pi = await setupPi(server, tokens);
   console.log(`ready: ${apiBase(server)}  (model ${modelId}, context ${formatContext(tokens)})`);
   console.log(`opencode synced: ${file}`);
+  console.log(`pi synced: ${pi.modelsFile}`);
 });

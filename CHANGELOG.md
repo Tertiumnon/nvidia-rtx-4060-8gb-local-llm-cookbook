@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **pi / pi-bolt config sync** (`bun run pi [id]`, new `scripts/pi--setup/`): rewrites
+  `~/.pi/agent/models.json` (the `strata` provider: baseUrl, `openai-completions` api, model entry
+  with the live context window as `contextWindow`) and `settings.json` (`defaultProvider`/
+  `defaultModel`), keeping timestamped `.bak-` copies of both. The packaged pi-bolt build shares
+  that agent dir, so one write covers both. `switch` and `context` now sync pi alongside opencode;
+  the old `arc-b60` provider and other user keys (pi-bolt packages, thinking levels) stay untouched.
 - **Chiseled 4.0bpw as a second registry entry** (`qwen4-chiseled-4.0bpw`):
   `WarCollarIndustries/Qwen4-35B-A3B-Chiseled-RCO-Imatrix-GGUF`, single-file 40.5 GB,
   SHA-256 `0a3c4e78...dde0148c81`. Installed via `setup.py --custom-gguf` (no catalog

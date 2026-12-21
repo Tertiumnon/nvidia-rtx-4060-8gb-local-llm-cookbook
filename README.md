@@ -1,8 +1,8 @@
 # nvidia-rtx-4060-8gb-local-llm-cookbook
 
 Local LLM serving on this PC (CachyOS Linux, RTX 4060 Ti 8 GB, 32 GB RAM): one command to switch,
-download, start, stop or restart the model, and the [opencode](https://opencode.ai) config is
-rewritten automatically when the served model changes. Built on
+download, start, stop or restart the model, and the [opencode](https://opencode.ai) and
+[pi](https://pi.dev) (pi-bolt) configs are rewritten automatically when the served model changes. Built on
 [PolyStrata](https://github.com/simplexai-labs/PolyStrata) (strata-poly CUDA engine).
 
 Everything runs **locally** — no SSH, no remote server. The PolyStrata install lives in
@@ -28,6 +28,7 @@ Everything runs **locally** — no SSH, no remote server. The PolyStrata install
 | `bun run server:stop` | Stop every server this registry knows about |
 | `bun run server:restart [id]` | Stop all, start the model, wait until ready (opencode untouched) |
 | `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
+| `bun run pi [id]` | Re-point pi / pi-bolt (`~/.pi/agent`) at the served model without touching the server |
 | `bun run context [size] [id]` | Show or change the context size (32k / 64k / 128k, default 128k): rewrites the run config (incl. KV flags), restarts, syncs opencode |
 | `bun run test:model:speed [id]` | Speed benchmark: TTFT, tok/s, prefill probe (results in `test-results/`) |
 | `bun run test:model:quality [id]` | 6-task pass/fail suite (~15 s), exit 1 on any failure |
@@ -43,13 +44,14 @@ Everything runs **locally** — no SSH, no remote server. The PolyStrata install
    CLI and a terminal hangup; stdout/stderr land in `.run/server-<id>.log`.
 4. **Wait for ready** — poll `/v1/models` (1–3 min on a cold boot), fail fast with a log tail if the
    process dies.
-5. **Sync opencode** — rewrite `~/.config/opencode/opencode.json` (provider baseURL, models map,
-   `model`/`small_model`), keeping the previous file as `opencode.json.bak-<timestamp>`.
+5. **Sync the agent configs** — rewrite `~/.config/opencode/opencode.json` (provider baseURL, models
+   map, `model`/`small_model`) and `~/.pi/agent/models.json` + `settings.json` (provider, default
+   model), keeping the previous files as `*.bak-<timestamp>`.
 
 ## Adding a model
 
 Edit `scripts/model--switch/model--switch.registry.ts` — the one typed source of truth. Each entry
-carries the PolyStrata install paths, the `setup.py` arguments and the opencode model spec; every
+carries the PolyStrata install paths, the `setup.py` arguments and the opencode/pi model specs; every
 command derives from it. See `AGENTS.md` for the full rules.
 
 ## Testing the model
