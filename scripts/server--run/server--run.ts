@@ -200,6 +200,23 @@ export const serverStatus = async (server: LlmServer): Promise<ServerStatus> => 
   }
 };
 
+/** The candidate actually serving right now: ready and answering with its own `opencode.modelId`.
+ *  Entries sharing a port are told apart by the served model id, not by the port. Throws with a
+ *  fix hint when nothing ready matches a candidate. */
+export const currentServer = async (candidates: readonly LlmServer[]): Promise<LlmServer> => {
+  let serving: { port: number; modelId: string } | null = null;
+  for (const server of candidates) {
+    const status = await serverStatus(server);
+    if (status.state !== "ready") continue;
+    if (status.modelId === server.opencode.modelId) return server;
+    serving ??= { port: server.port, modelId: status.modelId };
+  }
+  if (serving !== null) {
+    throw new Error(`port ${serving.port} is serving "${serving.modelId}", which matches no registry model - run: bun run switch <id>`);
+  }
+  throw new Error("no registry model is serving - run: bun run switch <id>");
+};
+
 /** The endpoint of the model being served right now; throws with a fix hint when it is not ready. */
 export const readyEndpoint = async (server: LlmServer): Promise<{ base: string; model: string }> => {
   const status = await serverStatus(server);

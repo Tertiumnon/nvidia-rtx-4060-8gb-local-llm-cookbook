@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // model--test.ts
-// Speed & latency benchmark against the registry server that is up right now - no .env, no SSH:
+// Speed & latency benchmark against the model serving right now - no .env, no SSH:
 // the endpoint and model come from the registry entry and /v1/models.
-//   bun run test:model:speed            benchmark the (only) registry model
-//   bun run test:model:speed <id>       benchmark a specific registry id
+//   bun run test:model:speed            benchmark the currently selected (serving) model
+//   bun run test:model:speed <id>       benchmark a specific registry id (must be serving)
 //   SPEED_TEST_ITERATIONS=5 bun run test:model:speed   (also _MAX_TOKENS, _TEMPERATURE, _PROMPT)
 //
 // Per measured run: time to first token (TTFT, first reasoning OR content token), generation
@@ -15,8 +15,8 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { cli } from "../cli--run/cli--run";
-import { resolveServer } from "../model--switch/model--switch.registry";
-import { readyEndpoint } from "../server--run/server--run";
+import { resolveServer, servers } from "../model--switch/model--switch.registry";
+import { currentServer, readyEndpoint } from "../server--run/server--run";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 
@@ -127,8 +127,12 @@ const printRun = (label: string, i: number, r: RunResult): void => {
 
 await cli(async (): Promise<void> => {
   const args = Bun.argv.slice(2);
-  const server = resolveServer(args.find((arg) => !arg.startsWith("--")));
+  const requestedId = args.find((arg) => !arg.startsWith("--"));
+  const server = requestedId === undefined ? await currentServer(servers) : resolveServer(requestedId);
   const { base, model } = await readyEndpoint(server);
+  if (model !== server.opencode.modelId) {
+    throw new Error(`${server.id} is not the model serving on port ${server.port} ("${model}" is) - run: bun run switch ${server.id}`);
+  }
   const iterations = Math.max(1, envNumber("SPEED_TEST_ITERATIONS", 3));
   const maxTokens = Math.max(1, envNumber("SPEED_TEST_MAX_TOKENS", 256));
   const temperature = envNumber("SPEED_TEST_TEMPERATURE", 0.7);
