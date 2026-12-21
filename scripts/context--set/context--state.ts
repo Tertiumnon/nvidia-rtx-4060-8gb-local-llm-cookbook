@@ -15,8 +15,16 @@
 // start") removes that growth path entirely: the ring never grows, so the error cannot recur.
 
 import { readFile, writeFile } from "node:fs/promises";
+import type { EngineFlag } from "../model--switch/model--switch.registry";
 
-export type EngineTuning = { maxContext: number; kv: string | null; blockCache: boolean; stageAbove: number | null };
+export type EngineTuning = {
+  maxContext: number;
+  kv: string | null;
+  blockCache: boolean;
+  stageAbove: number | null;
+  /** Registry `flags` present in the config, in registry order (bare flags carry `value: null`). */
+  extras: readonly EngineFlag[];
+};
 
 type RunConfig = { args: string[]; [key: string]: unknown };
 
@@ -32,12 +40,13 @@ export const parseContext = (value: string): number => {
 
 export const formatContext = (tokens: number): string => `${Math.round((tokens / 1024) * 10) / 10}k`;
 
-/** "128k (kv q8_0 + block-cache + stage-above 0)" - what a tuning looks like in one line. */
+/** "128k (kv nvfp4 + --stage-ring 1 + ...)" - what a tuning looks like in one line. */
 export const describeTuning = (tuning: EngineTuning): string => {
   const flags: string[] = [];
   if (tuning.kv !== null) flags.push(`kv ${tuning.kv}`);
   if (tuning.blockCache) flags.push("block-cache");
   if (tuning.stageAbove !== null) flags.push(`stage-above ${tuning.stageAbove}`);
+  for (const extra of tuning.extras) flags.push(extra.value === null ? extra.flag : `${extra.flag} ${extra.value}`);
   return flags.length === 0 ? formatContext(tuning.maxContext) : `${formatContext(tuning.maxContext)} (${flags.join(" + ")})`;
 };
 
@@ -86,8 +95,10 @@ const removeFlag = (args: string[], flag: string): string[] => {
   return args;
 };
 
-/** The tuning the engine would start with right now. Throws only when the config is unusable. */
-export const readTuning = async (configJson: string): Promise<EngineTuning> => {
+/** The tuning the engine would start with right now. Throws only when the config is unusable.
+ *  `knownFlags` (the union of every registry choice's `flags`) limits which extra flags are reported,
+ *  so a stale flag from another choice is never mistaken for part of the current tuning. */
+export const readTuning = async (configJson: string, knownFlags: readonly string[] = []): Promise<EngineTuning> => {
   const config = await readConfig(configJson);
   const raw = valueAfter(config.args, "--max-context");
   const maxContext = raw !== null ? Number(raw) : Number.NaN;
@@ -97,7 +108,13 @@ export const readTuning = async (configJson: string): Promise<EngineTuning> => {
   const kv = valueAfter(config.args, "--kv");
   const stageRaw = valueAfter(config.args, "--kv-block-stage-above");
   const stage = stageRaw !== null && !stageRaw.startsWith("--") && Number(stageRaw) >= 0 ? Number(stageRaw) : null;
-  return { maxContext, kv: kv !== null && !kv.startsWith("--") ? kv : null, blockCache: config.args.includes("--kv-block-cache"), stageAbove: stage };
+  const extras: EngineFlag[] = [];
+  for (const flag of knownFlags) {
+    if (!config.args.includes(flag)) continue;
+    const value = valueAfter(config.args, flag);
+    extras.push({ flag, value: value !== null && !value.startsWith("--") ? value : null });
+  }
+  return { maxContext, kv: kv !== null && !kv.startsWith("--") ? kv : null, blockCache: config.args.includes("--kv-block-cache"), stageAbove: stage, extras };
 };
 
 /** The context size only - the fallback opencode uses when a config carries no --max-context. */
@@ -109,10 +126,12 @@ export const readMaxContext = async (configJson: string): Promise<number | null>
   }
 };
 
-/** Apply a tuning to the run config (args only, args_written stays as setup left it). Returns the previous tuning. */
-export const writeTuning = async (configJson: string, next: EngineTuning): Promise<EngineTuning> => {
+/** Apply a tuning to the run config (args only, args_written stays as setup left it). Returns the previous tuning.
+ *  `knownFlags` is the union of the old and new choices' flags: flags in the union but absent from `next`
+ *  are removed, so switching away from a tuned size drops its staging/cache flags too. */
+export const writeTuning = async (configJson: string, next: EngineTuning, knownFlags: readonly string[] = []): Promise<EngineTuning> => {
   const config = await readConfig(configJson);
-  const previous = await readTuning(configJson);
+  const previous = await readTuning(configJson, knownFlags);
   const index = config.args.indexOf("--max-context");
   if (index < 0 || index + 1 >= config.args.length) {
     throw new Error(`${configJson} has no --max-context argument - run: bun run update:model (setup.py writes it)`);
@@ -124,9 +143,17 @@ export const writeTuning = async (configJson: string, next: EngineTuning): Promi
   else removeFlag(config.args, "--kv-block-cache");
   if (next.stageAbove !== null) setFlag(config.args, "--kv-block-stage-above", String(next.stageAbove));
   else removeFlag(config.args, "--kv-block-stage-above");
+  for (const flag of knownFlags) {
+    const wanted = next.extras.find((extra) => extra.flag === flag);
+    if (wanted !== undefined) setFlag(config.args, flag, wanted.value);
+    else removeFlag(config.args, flag);
+  }
   await writeFile(configJson, `${JSON.stringify(config, null, 1)}\n`);
   return previous;
 };
 
-export const sameTuning = (a: EngineTuning, b: EngineTuning): boolean =>
-  a.maxContext === b.maxContext && a.kv === b.kv && a.blockCache === b.blockCache && a.stageAbove === b.stageAbove;
+export const sameTuning = (a: EngineTuning, b: EngineTuning): boolean => {
+  const key = (extras: readonly EngineFlag[]): string =>
+    [...extras].sort((x, y) => x.flag.localeCompare(y.flag)).map((extra) => `${extra.flag}=${extra.value ?? ""}`).join(" ");
+  return a.maxContext === b.maxContext && a.kv === b.kv && a.blockCache === b.blockCache && a.stageAbove === b.stageAbove && key(a.extras) === key(b.extras);
+};

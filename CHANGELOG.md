@@ -5,6 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Chiseled 4.0bpw as a second registry entry** (`qwen4-chiseled-4.0bpw`):
+  `WarCollarIndustries/Qwen4-35B-A3B-Chiseled-RCO-Imatrix-GGUF`, single-file 40.5 GB,
+  SHA-256 `0a3c4e78...dde0148c81`. Installed via `setup.py --custom-gguf` (no catalog
+  family / prebuilt for it in `v0.2.20-poly.16`). The raw file pads every GGUF tensor to
+  4 dims, which `strata-poly`'s loader rejects (`bad block_count or embedding_length`);
+  `.run/trim-gguf-dims.py` rewrites only the header (drops trailing `1` dims, data bytes
+  untouched) and the trimmed copy in `qwen4-chiseled-rco-imatrix-4.0bpw-trimmed/` is what
+  is served. Measured 2026-12-21 at 128k/nvfp4 with the poster's tuning: load 12.1 s,
+  1,931/10,496 experts resident (2.6 GiB), 73.1 tok/s avg generation, TTFT 72–87 ms,
+  6/6 quality tasks pass.
+- Shared `tuned128kFlags` (r/LowEndLocalAI u/mdscc 2026-12): `--kv nvfp4` plus the
+  staging/draft/PLE/conversation-cache flags, used by both models' 128k entries
+  (host adaptations: `--threads 8`, `--pin-workers auto`, disk-cache dir under
+  `PolyStrata-data`). `context--state` now carries arbitrary engine flags through
+  `EngineTuning.extras` (not just `--kv`/`--kv-block-cache`).
+
 ### Changed
 
 - **Ported from Windows to this Linux box** (CachyOS, `~/PolyStrata` at release tag
