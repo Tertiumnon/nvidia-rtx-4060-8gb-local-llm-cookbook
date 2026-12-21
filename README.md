@@ -30,7 +30,8 @@ Everything runs **locally** — no SSH, no remote server. The PolyStrata install
 | `bun run opencode [id]` | Re-point opencode at the served model without touching the server |
 | `bun run pi [id]` | Re-point pi / pi-bolt (`~/.pi/agent`) at the served model without touching the server |
 | `bun run context [size] [id]` | Show or change the context size (32k / 64k / 128k, default 128k): rewrites the run config (incl. KV flags), restarts, syncs opencode |
-| `bun run test:model:speed [id]` | Speed benchmark: TTFT, tok/s, prefill probe (results in `test-results/`) |
+| `bun run test:model:speed [<id>] [<context>]` | Speed benchmark: TTFT, tok/s, prefill probe. With a context (e.g. `64k` / `--context 64k`) the model is started at that size, benchmarked, and the original tuning restored; `--contexts 32k,64k` / `--all-contexts` sweeps sizes |
+| `bun run test:model:speed:contexts [id]` | Shortcut for `test:model:speed --all-contexts [id]`: every registry context, comparison table |
 | `bun run test:model:quality [id]` | 6-task pass/fail suite (~15 s), exit 1 on any failure |
 | `bun run typecheck` | `tsc --noEmit` |
 
@@ -57,10 +58,15 @@ command derives from it. See `AGENTS.md` for the full rules.
 ## Testing the model
 
 Both test commands take endpoint and model from the registry (server must be up) and write records
-to `test-results/` (gitignored):
+to `test-results/` (gitignored). Full guide, including model/context selection and what each
+number means: [`docs/TESTING.md`](./docs/TESTING.md).
 
 ```bash
-bun run test:model:speed            # TTFT, generation/overall tok/s, UUID-prefixed prefill probe
+bun run test:model:speed            # TTFT, generation/overall tok/s, UUID-prefixed prefill probe (serving model)
+bun run test:model:speed qwen4-iq3xxs 64k   # model + context: start at 64k, benchmark, restore original tuning
+bun run test:model:speed qwen4-iq3xxs --context 128k   # same, flag form
+bun run test:model:speed:contexts qwen4-iq3xxs   # same at 32k, 64k and 128k (restarts per size; original tuning restored)
+SPEED_TEST_PREFILL_FRACTION=0.5 bun run test:model:speed --all-contexts  # long probe = 50% of each context
 bun run test:model:quality          # pass/fail: arithmetic, formats, JSON, two code tasks
 bun run test:model:quality --effort=medium --max-tokens=2048
 SPEED_TEST_ITERATIONS=5 bun run test:model:speed   # also _MAX_TOKENS, _TEMPERATURE, _PROMPT
