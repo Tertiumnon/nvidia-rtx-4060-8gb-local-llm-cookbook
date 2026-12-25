@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Long pi/agent sessions dying with `no VRAM for a prompt's buffers (1066 MiB more)` once the prefix
+  grew past ~116k tokens: the shared 128k tuning's `--prompt-batch 2048` makes the re-taken prompt
+  buffer want ~1580 MiB, but the expert cache only leaves ~514 MiB free. `tuned128kFlags` now uses
+  `--prompt-batch 1024` (buffer ~800 MiB) and `--vram-reserve-mib 1024` (was 384), so
+  `want + reserve/4` fits the steady-state free VRAM. Both models' 128k entries get it; re-run
+  `bun run context 128k <id>` after a `setup.py` reinstall resets the tuning.
+
 ### Added
 
 - **pi / pi-bolt config sync** (`bun run pi [id]`, new `scripts/pi--setup/`): rewrites

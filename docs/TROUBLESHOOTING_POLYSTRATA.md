@@ -1,8 +1,11 @@
 # Troubleshooting: PolyStrata `no VRAM for a prompt's buffers` on an 8 GB RTX 4060
 
-Status: **diagnosed, not yet fixed.** This document records a full root-cause analysis of a runtime
-failure seen on an NVIDIA GeForce RTX 4060 Ti (AD104, 8188 MiB) running a 35B-A3B MoE model under
-PolyStrata. No code or config has been changed as part of the investigation.
+Status: **fixed 2026-12-23** (see §6.2/§6.3 below, applied as `tuned128kFlags` in the registry:
+`--prompt-batch 1024` + `--vram-reserve-mib 1024`). The analysis below was made on the earlier
+q8_0 + block-cache tuning (`--prompt-batch` 1024 → 586 MiB buffer); with the later nvfp4 tuning
+(`--prompt-batch` 2048) the same failure recurred at ~116k tokens with `(1066 MiB more)`. The
+engine process is up and answering with the new flags; a session still needs to cross 116k tokens
+in real use to prove the recurrence is gone.
 
 ---
 

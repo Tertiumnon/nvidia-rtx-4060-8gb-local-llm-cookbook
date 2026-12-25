@@ -92,7 +92,12 @@ const HOME = homedir();
  *  Qwen4 default, so no --mtp-window flag. */
 export const tuned128kFlags: readonly EngineFlag[] = [
   { flag: "--tail-skip", value: "0" },
-  { flag: "--vram-reserve-mib", value: "384" },
+  // --vram-reserve-mib 1024 + --prompt-batch 1024 (was 384 / 2048): the prompt buffer is a large single
+  // VMM map re-taken on every prompt (take_prompt); at 2048 rows it wants ~1580 MiB but the expert cache
+  // only leaves ~514 MiB free, so long agent sessions died with "no VRAM for a prompt's buffers (1066 MiB
+  // more)" once the prefix grew past ~116k tokens (2026-12-23). 1024 rows halves the buffer (~800 MiB)
+  // and a 1024 MiB reserve keeps want + reserve/4 within the steady-state free VRAM.
+  { flag: "--vram-reserve-mib", value: "1024" },
   { flag: "--stage-ring", value: "1" },
   { flag: "--stage-next", value: "1" },
   { flag: "--defer-rank", value: "-1" },
@@ -101,7 +106,7 @@ export const tuned128kFlags: readonly EngineFlag[] = [
   { flag: "--ple-direct", value: null },
   { flag: "--stage-ahead", value: "512" },
   { flag: "--stage-mib", value: "256" },
-  { flag: "--prompt-batch", value: "2048" },
+  { flag: "--prompt-batch", value: "1024" },
   { flag: "--conversation-cache-mib", value: "4096" },
   { flag: "--conversation-cache-disk-dir", value: path.join(HOME, "PolyStrata-data", "conversation-cache") },
   { flag: "--conversation-cache-disk-mib", value: "16384" },
