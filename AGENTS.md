@@ -38,7 +38,10 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
    fix hint (`- run: bun run update:model:<id>`). No stack traces, no debug logging.
 3. **`server--run` is the only process layer.** Nothing else may kill processes, `Bun.spawn` a
    server or poll the API. Liveness during startup is checked against the spawned process, never the
-   port — the engine loads for ~a minute before anything binds :8080.
+   port — the engine loads for ~a minute before anything binds :8080. Port ownership is read from
+   `/proc/net/tcp{,6}` + fd inodes (this kernel's `ss` prints only a header — no sock_diag — so
+   `ss` sees nothing), and a pre-bind wrapper is found by its `--config` in `/proc/<pid>/cmdline`.
+   A `.run/server.lock` serialises the check-stop-spawn decision of start/stop/restart/switch/context.
 4. **Spawn detached.** On Linux `detached: true` (+ `unref()`) puts the server in its own session so
    it survives the CLI exiting and terminal hangups (SIGHUP); there is no job object and no console
    window to hide. Stopping is `server:stop` — `SIGTERM` to the port listener's process tree

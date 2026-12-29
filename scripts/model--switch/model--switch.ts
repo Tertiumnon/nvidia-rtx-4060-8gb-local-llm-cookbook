@@ -10,7 +10,7 @@
 import { cli } from "../cli--run/cli--run";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
 import { setupPi } from "../pi--setup/pi--setup";
-import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady, type ServerStatus } from "../server--run/server--run";
+import { acquireServerLock, apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady, waitUntilReady, wrapperPids, type ServerStatus } from "../server--run/server--run";
 import { resolveServer, servers, whichModelHint, type LlmServer } from "./model--switch.registry";
 
 const statusText = (status: ServerStatus): string => {
@@ -39,18 +39,38 @@ const syncAndReport = async (server: LlmServer, modelId: string): Promise<void> 
 
 const switchTo = async (id: string | undefined): Promise<void> => {
   const server = resolveServer(id);
-  assertInstalled(server);
-  const status = await serverStatus(server);
-  if (status.state === "ready" && status.modelId === server.opencode.modelId) {
-    console.log(`${server.id} is already serving on port ${server.port} - re-syncing the configs only`);
-    await syncAndReport(server, status.modelId);
+  // Lock only the check-stop-spawn decision (same as server:start): waitReady runs unlocked,
+  // and a target already loading is waited for instead of restarted.
+  let spawned: { proc: import("bun").Subprocess; logFile: string } | null = null;
+  let waitingForExisting = false;
+  const release = acquireServerLock(`switch ${server.id}`);
+  try {
+    assertInstalled(server);
+    const status = await serverStatus(server);
+    if (status.state === "ready" && status.modelId === server.opencode.modelId) {
+      console.log(`${server.id} is already serving on port ${server.port} - re-syncing the configs only`);
+      await syncAndReport(server, status.modelId);
+      return;
+    }
+    if (status.state === "loading" && wrapperPids(server).length > 0) {
+      waitingForExisting = true;
+    } else {
+      const stopped = await stopAll(servers);
+      if (stopped.length > 0) console.log(`stopped: port(s) ${stopped.join(", ")}`);
+      const started = startServer(server);
+      spawned = { proc: started.proc, logFile: started.logFile };
+      console.log(`starting ${server.id} ... (1-3 min on a cold boot) log: ${started.logFile}`);
+    }
+  } finally {
+    release();
+  }
+  if (waitingForExisting) {
+    const modelId = await waitUntilReady(server);
+    await syncAndReport(server, modelId);
     return;
   }
-  const stopped = await stopAll(servers);
-  if (stopped.length > 0) console.log(`stopped: port(s) ${stopped.join(", ")}`);
-  const { proc, logFile } = startServer(server);
-  console.log(`starting ${server.id} ... (1-3 min on a cold boot) log: ${logFile}`);
-  const modelId = await waitReady(server, proc, logFile);
+  if (spawned === null) throw new Error(`${server.id}: internal error - no spawn and no loading server`);
+  const modelId = await waitReady(server, spawned.proc, spawned.logFile);
   await syncAndReport(server, modelId);
 };
 

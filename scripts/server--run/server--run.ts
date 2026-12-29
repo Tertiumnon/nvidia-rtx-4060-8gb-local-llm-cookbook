@@ -5,7 +5,7 @@
 //
 // One server owns the GPU at a time on this 8 GiB card: `stopAll` before every start keeps that true.
 
-import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Subprocess } from "bun";
 import type { LlmServer } from "../model--switch/model--switch.registry";
@@ -23,40 +23,117 @@ export type ServerStatus =
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Pids of processes LISTENING on the port, parsed from `ss -tlnp` (Linux, IPv4+IPv6, deduplicated). */
+/** Numeric /proc entries (processes and their threads). */
+const procPids = (): number[] => {
+  try {
+    return readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).map(Number);
+  } catch {
+    return [];
+  }
+};
+
+/** Parent pid of `pid`, or null when the process is gone. ppid is field 4 of /proc/<pid>/stat,
+ *  but comm (field 2) can contain spaces and parentheses: split after the LAST ')'. */
+const ppidOf = (pid: number): number | null => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const value = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    return Number.isInteger(value) ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Keep only the outermost pids: /proc lists threads alongside processes, and a thread shares
+ *  its main process's cmdline and fd table, so every scan below would otherwise report it too. */
+const rootsOnly = (pids: readonly number[]): number[] => {
+  const set = new Set(pids);
+  return pids.filter((pid) => {
+    const ppid = ppidOf(pid);
+    return ppid === null || !set.has(ppid);
+  });
+};
+
+/** NUL-separated argv of `pid`, or null when the process is gone. */
+const cmdlineOf = (pid: number): string[] | null => {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+  } catch {
+    return null;
+  }
+};
+
+/** Pids LISTENING on the port, from /proc/net/tcp{,6} (state 0A) mapped to owners via
+ *  /proc/<pid>/fd socket inodes. Deliberately NOT `ss`: on this CachyOS kernel `ss -tlnp`
+ *  prints only a header ("kernel lacks sock_diag support"), so the old ss-based check saw
+ *  NO listener at all - every command thought the server was stopped, `stop` killed nothing
+ *  and `start` spawned a duplicate. */
 export const listeningPids = (port: number): number[] => {
-  const result = Bun.spawnSync(["ss", "-tlnp"]);
-  if (!result.success) throw new Error("ss failed - cannot inspect listening ports");
-  const pids = new Set<number>();
-  for (const line of result.stdout.toString().split("\n")) {
-    const columns = line.trim().split(/\s+/);
-    // State Recv-Q Send-Q Local-addr Peer-addr users:(("python",pid=NNN,fd=N))
-    if (columns.length < 5 || columns[0] !== "LISTEN") continue;
-    if (!columns[3].endsWith(`:${port}`)) continue;
-    for (const match of line.matchAll(/pid=(\d+)/g)) {
-      const pid = Number(match[1]);
-      if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+  const inodes = new Set<string>();
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const columns = line.trim().split(/\s+/);
+      // sl local_address rem_address st ... inode (field 9)
+      if (columns.length < 10 || columns[3] !== "0A") continue;
+      if (Number.parseInt(columns[1].split(":")[1] ?? "", 16) !== port) continue;
+      inodes.add(columns[9]);
     }
   }
-  return [...pids];
+  if (inodes.size === 0) return [];
+  const pids: number[] = [];
+  for (const pid of procPids()) {
+    let entries: string[];
+    try {
+      entries = readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue; // another user's process or exited between readdir and read
+    }
+    for (const entry of entries) {
+      try {
+        if (inodes.has(readlinkSync(`/proc/${pid}/fd/${entry}`).replace(/^socket:\[(\d+)\]$/, "$1"))) {
+          pids.push(pid);
+          break;
+        }
+      } catch {
+        // fd closed between readdir and readlink
+      }
+    }
+  }
+  return rootsOnly(pids);
 };
+
+/** The python wrapper of THIS registry entry, found by its --config path in the cmdline.
+ *  This is the only way to see a server still loading: the engine loads for ~a minute
+ *  before anything binds the port, so a port-only check calls it "stopped" and a `stop`
+ *  during load reports "nothing running" while the wrapper goes on to bind anyway. */
+export const wrapperPids = (server: LlmServer): number[] => {
+  const found: number[] = [];
+  for (const pid of procPids()) {
+    const argv = cmdlineOf(pid);
+    if (argv === null || !argv.includes("serve/server.py")) continue;
+    const index = argv.indexOf("--config");
+    if (index >= 0 && argv[index + 1] === server.configJson) found.push(pid);
+  }
+  return rootsOnly(found);
+};
+
+/** True while any process in the tree (root or descendant) is alive. Descendants are re-read
+ *  on every poll: children forked after the first SIGTERM must not be missed. */
+const treeAlive = (roots: readonly number[]): boolean =>
+  roots.some((root) => pidAlive(root) || descendants(root).some(pidAlive));
 
 /** All descendant pids of `pid`, read from /proc - the strata-poly engine is a child of the python
  *  wrapper and sets its own process group, so killing by process group is not enough. */
 const descendants = (pid: number): number[] => {
   const found: number[] = [];
-  for (const entry of readdirSync("/proc")) {
-    if (!/^\d+$/.test(entry)) continue;
-    const child = Number(entry);
-    try {
-      // ppid is field 4 of /proc/<pid>/stat, but comm (field 2) can contain spaces and parentheses:
-      // split after the LAST ')' instead of by whitespace.
-      const stat = readFileSync(`/proc/${child}/stat`, "utf8");
-      const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-      if (ppid === pid) found.push(child, ...descendants(child));
-    } catch {
-      // process exited between readdir and read - it is gone, which is fine
-    }
+  for (const child of procPids()) {
+    if (ppidOf(child) === pid) found.push(child, ...descendants(child));
   }
   return found;
 };
@@ -81,41 +158,53 @@ const signalTree = (root: number, signal: NodeJS.Signals): void => {
   }
 };
 
-/** Kill the process tree owning the port (the python wrapper AND its strata-poly engine): SIGTERM
- *  first so the engine can release VRAM and flush its log, SIGKILL for whatever ignores it. */
+/** Kill the process trees of `pids` (python wrapper + strata-poly engine): SIGTERM first so
+ *  the engine can release VRAM and flush its log, SIGKILL for whatever ignores it. Liveness
+ *  watches the WHOLE tree, not just the roots: a wrapper that exits while its engine child
+ *  survives must still earn the SIGKILL, or the port/GPU stays held by an orphan engine. */
 const killPids = async (pids: readonly number[]): Promise<void> => {
+  if (pids.length === 0) return;
   for (const pid of pids) signalTree(pid, "SIGTERM");
   for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (pids.every((pid) => !pidAlive(pid))) return;
+    if (!treeAlive(pids)) return;
     await sleep(1000);
   }
   for (const pid of pids) signalTree(pid, "SIGKILL");
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (pids.every((pid) => !pidAlive(pid))) return;
+    if (!treeAlive(pids)) return;
     await sleep(1000);
   }
-  throw new Error("port processes survived SIGKILL - check: ps aux | grep strata-poly");
+  throw new Error("server process tree survived SIGKILL - check: ps aux | grep strata-poly");
 };
 
-export const stopPort = async (port: number): Promise<number[]> => {
-  const pids = listeningPids(port);
-  if (pids.length === 0) return [];
-  await killPids(pids);
+/** Stop one registry server: the union of its port listener and its (possibly still
+ *  pre-bind, loading) wrapper. Returns the root pids killed; [] when nothing was running. */
+export const stopServer = async (server: LlmServer): Promise<number[]> => {
+  const roots = [...new Set([...listeningPids(server.port), ...wrapperPids(server)])];
+  if (roots.length === 0) return [];
+  await killPids(roots);
   for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (listeningPids(port).length === 0) return pids;
+    if (listeningPids(server.port).length === 0 && wrapperPids(server).length === 0) {
+      try { unlinkSync(pidFile(server)); } catch { /* no pidfile (started by hand) */ }
+      return roots;
+    }
     await sleep(1000);
   }
-  throw new Error(`port ${port} is still held after SIGKILL - a process ignored the kill; check: ps aux | grep strata`);
+  throw new Error(`${server.id} is still running after SIGKILL (port ${server.port}) - check: ps aux | grep strata-poly`);
 };
 
-/** Stop every server this registry knows about. Returns the ports that were actually running. */
+/** Stop every server this registry knows about. Returns the ports that were actually running
+ *  (deduplicated: registry entries sharing a port are checked one by one, each by its own
+ *  wrapper --config, so a loading second model on the same port is killed too). */
 export const stopAll = async (servers: readonly LlmServer[]): Promise<number[]> => {
   const stopped: number[] = [];
   for (const server of servers) {
-    if ((await stopPort(server.port)).length > 0) stopped.push(server.port);
+    if ((await stopServer(server)).length > 0 && !stopped.includes(server.port)) stopped.push(server.port);
   }
   return stopped;
 };
+
+const pidFile = (server: LlmServer): string => path.join(RUN_DIR, `server-${server.id}.pid`);
 
 export const startServer = (server: LlmServer): { pid: number; proc: Subprocess; logFile: string } => {
   const python = path.join(server.terminalDir, ".venv", "bin", "python");
@@ -124,6 +213,16 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
   }
   if (!existsSync(server.configJson)) {
     throw new Error(`${server.id}: missing run config ${server.configJson} - run: bun run update:model:${server.id}`);
+  }
+  // Last line of defence against a duplicate (callers stop first, but a check-then-spawn race
+  // or a hand-started wrapper must not load the weights a second time into 8 GiB).
+  const wrappers = wrapperPids(server);
+  if (wrappers.length > 0) {
+    throw new Error(`${server.id} is already loading/running (pid ${wrappers[0]}) - run: bun run server:stop, then start again`);
+  }
+  const listeners = listeningPids(server.port);
+  if (listeners.length > 0) {
+    throw new Error(`port ${server.port} is already held by pid ${listeners[0]} - run: bun run server:stop, then start again`);
   }
   mkdirSync(RUN_DIR, { recursive: true });
   const logFile = path.join(RUN_DIR, `server-${server.id}.log`);
@@ -145,6 +244,11 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
     // the failure undiagnosable. Unbuffered = every crash reason reaches the log.
     env: { ...process.env, PYTHONUNBUFFERED: "1" } });
   proc.unref();
+  try {
+    writeFileSync(pidFile(server), `${proc.pid}\n`);
+  } catch {
+    // pidfile is a hint for humans; the /proc cmdline scan is the source of truth
+  }
   return { pid: proc.pid, proc, logFile };
 };
 
@@ -155,6 +259,11 @@ export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: st
   const deadline = Date.now() + timeoutMs;
   let lastError = "connection refused";
   while (Date.now() < deadline) {
+    // Check our own process FIRST: a dead wrapper with another server answering on the
+    // shared port must not be reported as ready (it is a bind conflict, not success).
+    if (!processAlive(proc)) {
+      throw new Error(`server exited during startup (${lastError}) - last log lines:\n${logTail(logFile)}`);
+    }
     try {
       const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
       if (response.ok) {
@@ -164,9 +273,6 @@ export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: st
       lastError = `HTTP ${response.status}`;
     } catch {
       lastError = "connection refused";
-    }
-    if (!processAlive(proc)) {
-      throw new Error(`server exited during startup (${lastError}) - last log lines:\n${logTail(logFile)}`);
     }
     await sleep(2000);
   }
@@ -189,7 +295,10 @@ const logTail = (logFile: string, lines = 15): string => {
 };
 
 export const serverStatus = async (server: LlmServer): Promise<ServerStatus> => {
-  if (listeningPids(server.port).length === 0) return { state: "stopped" };
+  if (listeningPids(server.port).length === 0) {
+    // Nothing bound yet - but a wrapper still loading (pre-bind) is not "stopped".
+    return wrapperPids(server).length > 0 ? { state: "loading" } : { state: "stopped" };
+  }
   try {
     const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
     if (!response.ok) return { state: "loading" };
@@ -198,6 +307,56 @@ export const serverStatus = async (server: LlmServer): Promise<ServerStatus> => 
   } catch {
     return { state: "loading" };
   }
+};
+
+/** Wait for an already-spawned server (one this command did not start, e.g. a second
+ *  `server:start` issued while the first is still loading) to become ready. */
+export const waitUntilReady = async (server: LlmServer, timeoutMs = 10 * 60 * 1000): Promise<string> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await serverStatus(server);
+    if (status.state === "ready") return status.modelId;
+    if (status.state === "stopped") {
+      throw new Error(`${server.id} stopped while waiting for it - last log lines:\n${logTail(path.join(RUN_DIR, `server-${server.id}.log`))}`);
+    }
+    await sleep(2000);
+  }
+  throw new Error(`${server.id} not ready after ${Math.round(timeoutMs / 60000)} min - last log lines:\n${logTail(path.join(RUN_DIR, `server-${server.id}.log`))}`);
+};
+
+/** Serialize the check-stop-spawn decision of start/stop/restart/switch/context so two
+ *  commands cannot both see "stopped" and spawn two servers. The lock is held only for
+ *  that decision; waitReady runs unlocked so a `stop` can interrupt a loading server.
+ *  A lock left by a killed CLI is reclaimed by pid liveness (pid reuse is ruled out by
+ *  requiring the holder's cmdline to look like one of these scripts). */
+export const acquireServerLock = (command: string): () => void => {
+  mkdirSync(RUN_DIR, { recursive: true });
+  const lockFile = path.join(RUN_DIR, "server.lock");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(lockFile, "wx");
+      writeFileSync(fd, `${process.pid}\n${command}\n`);
+      closeSync(fd);
+      return () => {
+        try { unlinkSync(lockFile); } catch { /* already gone */ }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      let holderPid: number | null = null;
+      let holderCommand = "";
+      try {
+        const lines = readFileSync(lockFile, "utf8").split("\n");
+        holderPid = Number(lines[0]);
+        holderCommand = lines.slice(1).join(" ").trim();
+      } catch { /* lock vanished - retry */ }
+      const argv = holderPid !== null && Number.isInteger(holderPid) && pidAlive(holderPid) ? cmdlineOf(holderPid) : null;
+      if (argv !== null && argv.some((arg) => arg.includes("scripts/"))) {
+        throw new Error(`another server command is running (pid ${holderPid}${holderCommand ? `: ${holderCommand}` : ""}) - wait for it to finish, or run: bun run server:stop`);
+      }
+      try { unlinkSync(lockFile); } catch { /* retry will recreate it */ }
+    }
+  }
+  throw new Error(`could not acquire ${lockFile} - a stale lock may be left by a killed command; remove it and retry`);
 };
 
 /** The candidate actually serving right now: ready and answering with its own `opencode.modelId`.

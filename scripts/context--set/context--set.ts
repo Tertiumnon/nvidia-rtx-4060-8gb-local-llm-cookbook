@@ -16,7 +16,7 @@ import { describeTuning, formatContext, parseContext, readTuning, sameTuning, wr
 import { resolveServer, servers, type ContextChoice } from "../model--switch/model--switch.registry";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
 import { setupPi } from "../pi--setup/pi--setup";
-import { apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
+import { acquireServerLock, apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady } from "../server--run/server--run";
 
 const tuningOf = (choice: ContextChoice): EngineTuning => ({ maxContext: choice.tokens, kv: choice.kv ?? null, blockCache: choice.blockCache ?? false, stageAbove: choice.stageAbove ?? null, extras: choice.flags ?? [] });
 
@@ -59,12 +59,20 @@ await cli(async (): Promise<void> => {
 
   const old = await writeTuning(server.configJson, next, knownFlags);
   console.log(`tuning: ${describeTuning(old)} -> ${describeTuning(next)} (run config rewritten)`);
-  const stopped = await stopAll(servers);
-  if (stopped.length > 0) console.log(`stopped: port(s) ${stopped.join(", ")}`);
-  const { pid, proc, logFile } = startServer(server);
-  console.log(`restarting ${server.id} at ${describeTuning(next)} - 1-3 min ...`);
-  console.log(`log: ${logFile}`);
-  const modelId = await waitReady(server, proc, logFile);
+  // Lock only the stop-spawn decision; waitReady runs unlocked so a `stop` can interrupt.
+  let spawned: { pid: number; proc: import("bun").Subprocess; logFile: string } | null = null;
+  const release = acquireServerLock(`context ${formatContext(tokens)} ${server.id}`);
+  try {
+    const stopped = await stopAll(servers);
+    if (stopped.length > 0) console.log(`stopped: port(s) ${stopped.join(", ")}`);
+    spawned = startServer(server);
+    console.log(`restarting ${server.id} at ${describeTuning(next)} - 1-3 min ...`);
+    console.log(`log: ${spawned.logFile}`);
+  } finally {
+    release();
+  }
+  if (spawned === null) throw new Error(`${server.id}: internal error - no spawn after stop`);
+  const modelId = await waitReady(server, spawned.proc, spawned.logFile);
   const { file } = await setupOpencode(server, tokens);
   const pi = await setupPi(server, tokens);
   console.log(`ready: ${apiBase(server)}  (model ${modelId}, context ${formatContext(tokens)})`);
