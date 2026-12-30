@@ -17,6 +17,9 @@ import { resolveServer } from "../model--switch/model--switch.registry";
 
 const download = async (id: string | undefined): Promise<void> => {
   const server = resolveServer(id);
+  if (server.engine === "basalt") {
+    throw new Error(`${server.id}: Basalt packs are a single .basalt file, not a setup.py install - fetch it with: uv tool run --from huggingface-hub hf download florian862-art/Qwen4-35B-A3B-STQ-Basalt Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt --local-dir ${path.join(server.terminalDir, "models")}, then: bun run switch ${server.id}`);
+  }
   const python = path.join(server.terminalDir, ".venv", "bin", "python");
   const setupPy = path.join(server.terminalDir, "setup.py");
   if (!existsSync(python) || !existsSync(setupPy)) {

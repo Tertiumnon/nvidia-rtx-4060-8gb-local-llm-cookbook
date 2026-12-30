@@ -5,7 +5,8 @@ Conventions for agents working in this repo. Read before changing anything under
 ## What this is
 
 Local Linux tooling (Bun + TypeScript, CachyOS) for one PC: an RTX 4060 Ti 8 GB running local LLMs
-via PolyStrata. Unlike the Arc B60 cookbook (which drives a remote server over SSH), **everything
+via Basalt Ada (the default, `qwen4-basalt` in `~/AI/Engines/basalt-ada`) or PolyStrata (legacy
+entries). Unlike the Arc B60 cookbook (which drives a remote server over SSH), **everything
 here runs locally** — there is no `server/` mirror and no SSH layer. Processes, ports and readiness
 are managed through `scripts/server--run/` only.
 
@@ -68,6 +69,10 @@ One directory per command, named `area--action/area--action.ts`. Shared modules 
     halves them, `--kv-block-cache` parks the cache in pinned RAM behind a VRAM ring (PolyStrata's
     documented 4060-8GB pattern). setup.py rewrites the config on reinstall/update and resets the
     tuning — re-run `bun run context` afterwards. opencode's `limit.context` follows the live config.
+    Basalt Ada has no `args`: its tuning is `models[0].max-context` / `kv` in
+    `~/AI/Engines/basalt-ada/basalt_config.json` (32k, kv int8 only — the measured 8 GB tier),
+    edited by the same `bun run context` via `context--state`; readiness gates on
+    `/v1/models` `status.value === "loaded"`, not on the port answering.
 
 ## Machine facts (measured, do not guess)
 

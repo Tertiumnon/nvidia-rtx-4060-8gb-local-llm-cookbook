@@ -4,7 +4,13 @@
 //
 // Measured facts on this machine (CachyOS Linux, RTX 4060 Ti 8188 MiB, 31 GiB RAM + 31 GiB swap,
 // driver 620.85.02 / CUDA UMD 13.5):
-// - Engine: ready-made strata-poly (CUDA 13.0, sm_75-sm_120) downloaded by setup - the checkout must
+// - Default engine: Basalt Ada v0.12.0-ada.2 (KurrynDev13/Basalt-Ada, prebuilt Linux x64 archive)
+//   in ~/AI/Engines/basalt-ada - Qwen4-35B-A3B STQ 2.500bpw "8GB" pack, served as alias `qwen4`
+//   at 32k context (kv int8, MTP drafter): 54.1 tok/s generation, ~86 tok/s prompt, TTFT ~0.5s,
+//   MTP draft acceptance 77%, placement cuda0 5.0 GiB / RAM 10.0 GiB - measured 2026-12-30.
+//   The engine needs the user-space cuBLAS 13.0.2 redist in ~/AI/Engines (LD_LIBRARY_PATH) -
+//   no CUDA toolkit is installed on this box.
+// - Legacy engine: ready-made strata-poly (CUDA 13.0, sm_75-sm_120) downloaded by setup - the checkout must
 //   sit on a release tag (v0.2.20-poly.16); `main` can be ahead of the latest release and then setup
 //   stops and wants to compile locally (needs the CUDA Toolkit, sudo).
 // - Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS on strata-poly: 63-76 tok/s generation (avg ~70), TTFT ~70 ms
@@ -20,8 +26,10 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 export type OpencodeModelSpec = {
-  /** The provider key inside opencode.json. Kept as "strata" so existing session history keeps resolving. */
+  /** The provider key inside opencode.json. Kept as "strata" for PolyStrata so existing session history keeps resolving. */
   providerKey: string;
+  /** Display name written next to the provider key ("PolyStrata Local" / "Basalt Local"). */
+  providerName: string;
   /** Model id as served by the OpenAI-compatible API (the engine's `model_name` from its config JSON). */
   modelId: string;
   modelName: string;
@@ -31,12 +39,17 @@ export type OpencodeModelSpec = {
 };
 
 /** The pi coding agent's view of a model (~/.pi/agent/models.json + settings.json; the packaged
- *  pi-bolt build shares that agent dir). Provider key stays "strata" like opencode's. */
+ *  pi-bolt build shares that agent dir). Provider key is per engine: "strata" for PolyStrata,
+ *  "basalt" for Basalt Ada - switching engines writes its own provider and selects it. */
 export type PiModelSpec = {
   providerKey: string;
+  /** Display name written next to the provider key ("PolyStrata Local" / "Basalt Local"). */
+  providerName: string;
   modelId: string;
   modelName: string;
   reasoning: boolean;
+  /** Modalities the model accepts, e.g. ["text"] or ["text", "image"] (Basalt serves vision). */
+  input: readonly string[];
   outputTokens: number;
 };
 
@@ -64,14 +77,24 @@ export type LlmServer = {
   id: string;
   label: string;
   port: number;
-  /** PolyStrata install root and its `terminal` directory (venv, setup.py, engine, config, run script). */
+  /** Which engine serves this entry: "polystrata" (serve/server.py + run config `args`) or
+   *  "basalt" (python -m serve.server + Basalt `models[]` config). server--run branches on it. */
+  engine: "polystrata" | "basalt";
+  /** Install root: ~/PolyStrata for PolyStrata, ~/AI/Engines/basalt-ada for Basalt. */
   polyStrataRoot: string;
+  /** Venv + working directory: PolyStrata's `terminal`, or the Basalt install root itself. */
   terminalDir: string;
-  /** Run config written by PolyStrata setup (engine args, log path, port). */
+  /** Run config: PolyStrata's per-model JSON (`args`), or Basalt's basalt_config.json. */
   configJson: string;
-  /** The generated per-model start script (foreground terminal; the tooling starts headless instead). */
+  /** The generated per-model start script (foreground terminal; the tooling starts headless instead).
+   *  For Basalt this is the engine binary itself - the headless spawn goes through serve.server. */
   runScript: string;
-  /** Arguments for `setup.py` that (re)install this model: idempotent, `--no-start`, catalog size. */
+  /** Basalt only: the prebuilt engine binary passed as --engine-bin. */
+  engineBin?: string;
+  /** Basalt only: user-space cuBLAS lib dir prepended to LD_LIBRARY_PATH on spawn (no system install). */
+  cublasLibDir?: string;
+  /** Arguments for `setup.py` that (re)install this model: idempotent, `--no-start`, catalog size.
+   *  Empty for Basalt: its pack is a single .basalt file fetched with the Hugging Face hub, not setup.py. */
   installArgs: readonly string[];
   /** Context sizes `bun run context` accepts for this model, each with the engine flags it needs. */
   contexts: readonly ContextChoice[];
@@ -121,9 +144,51 @@ export const tuned128kFlags: readonly EngineFlag[] = [
 
 export const servers: readonly LlmServer[] = [
   {
+    // The current default: Basalt Ada v0.12.0-ada.2 (prebuilt archive, ~/AI/Engines/basalt-ada) with
+    // florian862-art/Qwen4-35B-A3B-STQ-Basalt 2.500bpw "8GB" (KLD 0.1656 vs BF16, 90.15% top-1;
+    // the 2.000bpw tier is KLD 0.2624 and the official NVFP4 pack spills ~12 GiB of experts to RAM).
+    // Served as alias `qwen4` - that alias is the /v1/models id opencode/pi must use. Single
+    // .basalt file under models/; the config carries kv int8 / max-context 32768 / drafter mtp /
+    // ple-io direct / vision dynamic (the upstream 8 GB STQ recipe). No `bun run context` sizes
+    // beyond 32k are offered: larger contexts were not measured on this card with this pack.
+    id: "qwen4-basalt",
+    label: "Qwen4-35B-A3B STQ 2.500bpw 8GB (Basalt Ada v0.12.0-ada.2)",
+    port: 8080,
+    engine: "basalt",
+    polyStrataRoot: path.join(HOME, "AI", "Engines", "basalt-ada"),
+    terminalDir: path.join(HOME, "AI", "Engines", "basalt-ada"),
+    configJson: path.join(HOME, "AI", "Engines", "basalt-ada", "basalt_config.json"),
+    runScript: path.join(HOME, "AI", "Engines", "basalt-ada", "bin", "basalt"),
+    engineBin: path.join(HOME, "AI", "Engines", "basalt-ada", "bin", "basalt"),
+    cublasLibDir: path.join(HOME, "AI", "Engines", "libcublas-linux-x86_64-13.0.2.14-archive", "lib"),
+    installArgs: [],
+    opencode: {
+      providerKey: "basalt",
+      providerName: "Basalt Local",
+      modelId: "qwen4",
+      modelName: "Qwen4-35B-A3B STQ 2.500bpw 8GB (Basalt Ada, local)",
+      toolCall: true,
+      reasoning: true,
+      outputTokens: 8192,
+    },
+    pi: {
+      providerKey: "basalt",
+      providerName: "Basalt Local",
+      modelId: "qwen4",
+      modelName: "Qwen4-35B-A3B STQ 2.500bpw 8GB (Basalt Ada, local)",
+      reasoning: true,
+      input: ["text", "image"],
+      outputTokens: 8192,
+    },
+    contexts: [{ tokens: 32768, kv: "int8" }],
+    defaultContext: 32768,
+    note: "reasoning model: thoughts arrive in reasoning_content, the answer in content; measured 2026-12-30 on this host: 54.1 tok/s generation, ~86 tok/s prompt, TTFT ~0.5s, MTP draft acceptance 77%, placement cuda0 5.0 GiB / RAM 10.0 GiB (loaded 15.0 GiB in 6.5s); single-file .basalt pack (25 GB)",
+  },
+  {
     id: "qwen4-iq3xxs",
     label: "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS (PolyStrata, strata-poly CUDA engine)",
     port: 8080,
+    engine: "polystrata",
     polyStrataRoot: path.join(HOME, "PolyStrata"),
     terminalDir: path.join(HOME, "PolyStrata", "terminal"),
     configJson: path.join(HOME, "PolyStrata", "terminal", "strata-qwen4-gsq-iq3_xxs.json"),
@@ -139,6 +204,7 @@ export const servers: readonly LlmServer[] = [
     ],
     opencode: {
       providerKey: "strata",
+      providerName: "PolyStrata Local",
       modelId: "qwen4-35b-a3b-gsq-rco-iq3_xxs",
       modelName: "Qwen4-35B-A3B GSQ-RCO IQ3_XXS (PolyStrata, local)",
       toolCall: true,
@@ -147,9 +213,11 @@ export const servers: readonly LlmServer[] = [
     },
     pi: {
       providerKey: "strata",
+      providerName: "PolyStrata Local",
       modelId: "qwen4-35b-a3b-gsq-rco-iq3_xxs",
       modelName: "Qwen4-35B-A3B GSQ-RCO IQ3_XXS (PolyStrata, local)",
       reasoning: true,
+      input: ["text"],
       outputTokens: 8192,
     },
     // The GGUF is trained at 262144 context. The KV flags were measured on this GPU class (RTX 4060 Ti
@@ -188,6 +256,7 @@ export const servers: readonly LlmServer[] = [
     id: "qwen4-chiseled-4.0bpw",
     label: "Qwen4-35B-A3B-Chiseled-RCO-Imatrix-4.0bpw (PolyStrata --custom-gguf, strata-poly CUDA engine)",
     port: 8080,
+    engine: "polystrata",
     polyStrataRoot: path.join(HOME, "PolyStrata"),
     terminalDir: path.join(HOME, "PolyStrata", "terminal"),
     configJson: path.join(HOME, "PolyStrata", "terminal", "strata-qwen4-qwen4-35b-a3b-chiseled-rco-imatrix-4.0bpw-trimmed.json"),
@@ -207,6 +276,7 @@ export const servers: readonly LlmServer[] = [
     ],
     opencode: {
       providerKey: "strata",
+      providerName: "PolyStrata Local",
       modelId: "qwen4-35b-a3b-chiseled-rco-imatrix-4.0bpw-trimmed",
       modelName: "Qwen4-35B-A3B Chiseled RCO Imatrix 4.0bpw (PolyStrata, local)",
       toolCall: true,
@@ -215,9 +285,11 @@ export const servers: readonly LlmServer[] = [
     },
     pi: {
       providerKey: "strata",
+      providerName: "PolyStrata Local",
       modelId: "qwen4-35b-a3b-chiseled-rco-imatrix-4.0bpw-trimmed",
       modelName: "Qwen4-35B-A3B Chiseled RCO Imatrix 4.0bpw (PolyStrata, local)",
       reasoning: true,
+      input: ["text"],
       outputTokens: 8192,
     },
     // Only 128k is offered: that is the size the poster's tuning was measured at, and
@@ -233,15 +305,13 @@ const knownIds = (): string => servers.map((server) => server.id).join(", ");
 /** The canonical "no id given" error - shared by resolveServer and the commands that list first. */
 export const whichModelHint = (): string => `which model? pass one of: ${knownIds()}`;
 
-/** Resolve a registry entry by id, or the only entry when there is exactly one and no id was given. */
+/** Resolve a registry entry by id. With no id, the FIRST entry is the default - Basalt
+ *  (qwen4-basalt) since the switch to Basalt Ada; pass an explicit id for a PolyStrata model. */
 export const resolveServer = (id: string | undefined): LlmServer => {
-  if (id !== undefined) {
-    const found = servers.find((server) => server.id === id);
-    if (found === undefined) {
-      throw new Error(`unknown model "${id}" - known ids: ${knownIds()}`);
-    }
-    return found;
+  if (id === undefined) return servers[0];
+  const found = servers.find((server) => server.id === id);
+  if (found === undefined) {
+    throw new Error(`unknown model "${id}" - known ids: ${knownIds()}`);
   }
-  if (servers.length === 1) return servers[0];
-  throw new Error(whichModelHint());
+  return found;
 };

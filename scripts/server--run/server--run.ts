@@ -111,12 +111,15 @@ export const listeningPids = (port: number): number[] => {
 /** The python wrapper of THIS registry entry, found by its --config path in the cmdline.
  *  This is the only way to see a server still loading: the engine loads for ~a minute
  *  before anything binds the port, so a port-only check calls it "stopped" and a `stop`
- *  during load reports "nothing running" while the wrapper goes on to bind anyway. */
+ *  during load reports "nothing running" while the wrapper goes on to bind anyway.
+ *  PolyStrata runs `serve/server.py`; Basalt runs `python -m serve.server` - both carry --config. */
 export const wrapperPids = (server: LlmServer): number[] => {
   const found: number[] = [];
   for (const pid of procPids()) {
     const argv = cmdlineOf(pid);
-    if (argv === null || !argv.includes("serve/server.py")) continue;
+    if (argv === null) continue;
+    const isWrapper = argv.includes("serve/server.py") || (argv.includes("-m") && argv.includes("serve.server"));
+    if (!isWrapper) continue;
     const index = argv.indexOf("--config");
     if (index >= 0 && argv[index + 1] === server.configJson) found.push(pid);
   }
@@ -174,7 +177,7 @@ const killPids = async (pids: readonly number[]): Promise<void> => {
     if (!treeAlive(pids)) return;
     await sleep(1000);
   }
-  throw new Error("server process tree survived SIGKILL - check: ps aux | grep strata-poly");
+  throw new Error("server process tree survived SIGKILL - check: ps aux | grep -E 'strata-poly|bin/basalt'");
 };
 
 /** Stop one registry server: the union of its port listener and its (possibly still
@@ -190,7 +193,7 @@ export const stopServer = async (server: LlmServer): Promise<number[]> => {
     }
     await sleep(1000);
   }
-  throw new Error(`${server.id} is still running after SIGKILL (port ${server.port}) - check: ps aux | grep strata-poly`);
+  throw new Error(`${server.id} is still running after SIGKILL (port ${server.port}) - check: ps aux | grep -E 'strata-poly|bin/basalt'`);
 };
 
 /** Stop every server this registry knows about. Returns the ports that were actually running
@@ -209,10 +212,20 @@ const pidFile = (server: LlmServer): string => path.join(RUN_DIR, `server-${serv
 export const startServer = (server: LlmServer): { pid: number; proc: Subprocess; logFile: string } => {
   const python = path.join(server.terminalDir, ".venv", "bin", "python");
   if (!existsSync(python)) {
-    throw new Error(`missing venv at ${python} - run ${server.polyStrataRoot}/setup.sh once (it is idempotent and resumes)`);
+    throw new Error(server.engine === "basalt"
+      ? `missing venv at ${python} - run: cd ${server.terminalDir} && uv sync`
+      : `missing venv at ${python} - run ${server.polyStrataRoot}/setup.sh once (it is idempotent and resumes)`);
   }
   if (!existsSync(server.configJson)) {
-    throw new Error(`${server.id}: missing run config ${server.configJson} - run: bun run update:model:${server.id}`);
+    throw new Error(server.engine === "basalt"
+      ? `${server.id}: missing config ${server.configJson} - check the Basalt install at ${server.terminalDir}`
+      : `${server.id}: missing run config ${server.configJson} - run: bun run update:model:${server.id}`);
+  }
+  if (server.engine === "basalt" && (server.engineBin === undefined || !existsSync(server.engineBin))) {
+    throw new Error(`${server.id}: missing engine binary ${server.engineBin ?? "<unset>"} - re-extract the Basalt release into ${server.terminalDir}`);
+  }
+  if (server.engine === "basalt" && server.cublasLibDir !== undefined && !existsSync(server.cublasLibDir)) {
+    throw new Error(`${server.id}: cuBLAS lib dir missing at ${server.cublasLibDir} - re-extract libcublas-linux-x86_64-13.0.2.14-archive into ~/AI/Engines`);
   }
   // Last line of defence against a duplicate (callers stop first, but a check-then-spawn race
   // or a hand-started wrapper must not load the weights a second time into 8 GiB).
@@ -230,19 +243,16 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
   // detached:true puts the server in its own session so it outlives this CLI and survives a terminal
   // hangup (SIGHUP) - on Linux that is all the detachment is for; there is no job object and no
   // console window to hide. Stopping is `bun run server:stop` (SIGTERM tree), not closing a window.
-  const proc = Bun.spawn([
-    python,
-    "serve/server.py",
-    "--engine",
-    "strata",
-    "--config",
-    server.configJson,
-    "--port",
-    String(server.port),
-  ], { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true,
+  const argv = server.engine === "basalt"
+    ? [python, "-m", "serve.server", "--engine-bin", server.engineBin as string, "--config", server.configJson]
+    : [python, "serve/server.py", "--engine", "strata", "--config", server.configJson, "--port", String(server.port)];
+  // Basalt reads the port from its config's server.port (8080), so no --port is passed; the
+  // registry port is still the one every check polls. cuBLAS comes from the user-space redist
+  // (no system CUDA install on this box) via LD_LIBRARY_PATH.
+  const proc = Bun.spawn(argv, { cwd: server.terminalDir, stdin: "ignore", stdout: logFd, stderr: logFd, detached: true,
     // Python block-buffers stdout to a file; a server killed mid-boot then leaves the log empty and
     // the failure undiagnosable. Unbuffered = every crash reason reaches the log.
-    env: { ...process.env, PYTHONUNBUFFERED: "1" } });
+    env: { ...process.env, PYTHONUNBUFFERED: "1", ...(server.cublasLibDir !== undefined ? { LD_LIBRARY_PATH: [server.cublasLibDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter) } : {}) } });
   proc.unref();
   try {
     writeFileSync(pidFile(server), `${proc.pid}\n`);
@@ -255,6 +265,15 @@ export const startServer = (server: LlmServer): { pid: number; proc: Subprocess;
 /** Poll the OpenAI-compatible endpoint until it answers. Fail fast with the log tail if the process died.
  *  Liveness is checked against the spawned process, NOT the port: the engine loads for ~a minute and
  *  only then does anything bind :8080, so an unbound port says nothing about the child's health. */
+/** Whether a /v1/models payload says the model is actually loaded. Basalt answers 200 while
+ *  still loading (data[0].status.value "loading" -> "loaded"); PolyStrata only answers once
+ *  up, so an absent status field means ready. Gating on this stops waitReady/serverStatus
+ *  reporting a still-loading Basalt as ready (and `switch` skipping a needed spawn). */
+const modelsLoaded = (body: { data?: { status?: { value?: string } }[] }): boolean => {
+  const value = body.data?.[0]?.status?.value;
+  return value === undefined || value === "loaded" || value === "ready";
+};
+
 export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: string, timeoutMs = 10 * 60 * 1000): Promise<string> => {
   const deadline = Date.now() + timeoutMs;
   let lastError = "connection refused";
@@ -267,10 +286,15 @@ export const waitReady = async (server: LlmServer, proc: Subprocess, logFile: st
     try {
       const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
       if (response.ok) {
-        const body = (await response.json()) as { data?: { id: string }[] };
-        return body.data?.[0]?.id ?? "<unknown>";
+        const body = (await response.json()) as { data?: { id: string; status?: { value?: string } }[] };
+        if (!modelsLoaded(body)) {
+          lastError = "model loading";
+        } else {
+          return body.data?.[0]?.id ?? "<unknown>";
+        }
+      } else {
+        lastError = `HTTP ${response.status}`;
       }
-      lastError = `HTTP ${response.status}`;
     } catch {
       lastError = "connection refused";
     }
@@ -302,7 +326,8 @@ export const serverStatus = async (server: LlmServer): Promise<ServerStatus> => 
   try {
     const response = await fetch(`${apiBase(server)}/models`, { signal: AbortSignal.timeout(3000) });
     if (!response.ok) return { state: "loading" };
-    const body = (await response.json()) as { data?: { id: string }[] };
+    const body = (await response.json()) as { data?: { id: string; status?: { value?: string } }[] };
+    if (!modelsLoaded(body)) return { state: "loading" };
     return { state: "ready", modelId: body.data?.[0]?.id ?? "<unknown>" };
   } catch {
     return { state: "loading" };
@@ -385,10 +410,33 @@ export const readyEndpoint = async (server: LlmServer): Promise<{ base: string; 
   return { base: apiBase(server), model: status.modelId };
 };
 
-/** Fail BEFORE stopping a running server when the model files are not installed: read the config's
- *  --model path and require shard 1 and its -00002-of-00002 sibling (the n-gram table is hardlinked
- *  into each size folder and a copy tool can break the link). */
+/** Fail BEFORE stopping a running server when the model files are not installed.
+ *  PolyStrata: read the run config's --model path and require shard 1 and its -00002-of-00002
+ *  sibling (the n-gram table is hardlinked into each size folder and a copy tool can break
+ *  the link). Basalt: the config's models[].model is a single .basalt file under the install
+ *  root - require the file, the engine binary and the venv python. */
 export const assertInstalled = (server: LlmServer): void => {
+  if (server.engine === "basalt") {
+    let config: { models?: { model?: string }[] };
+    try {
+      config = JSON.parse(readFileSync(server.configJson, "utf8")) as { models?: { model?: string }[] };
+    } catch {
+      throw new Error(`${server.id}: cannot read config ${server.configJson} - check the Basalt install at ${server.terminalDir}`);
+    }
+    const relative = config.models?.[0]?.model;
+    const modelFile = relative !== undefined ? path.resolve(path.dirname(server.configJson), relative) : undefined;
+    if (modelFile === undefined || !existsSync(modelFile)) {
+      throw new Error(`${server.id}: model file not found (${relative ?? "config has no models[].model"}) - download Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt into ${path.dirname(server.configJson)}/models/`);
+    }
+    if (server.engineBin === undefined || !existsSync(server.engineBin)) {
+      throw new Error(`${server.id}: engine binary not found (${server.engineBin ?? "<unset>"}) - re-extract the Basalt release into ${server.terminalDir}`);
+    }
+    const python = path.join(server.terminalDir, ".venv", "bin", "python");
+    if (!existsSync(python)) {
+      throw new Error(`${server.id}: venv python not found at ${python} - run: cd ${server.terminalDir} && uv sync`);
+    }
+    return;
+  }
   let config: { args?: string[] };
   try {
     config = JSON.parse(readFileSync(server.configJson, "utf8")) as { args?: string[] };

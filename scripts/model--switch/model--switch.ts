@@ -11,7 +11,7 @@ import { cli } from "../cli--run/cli--run";
 import { setupOpencode } from "../opencode--setup/opencode--setup";
 import { setupPi } from "../pi--setup/pi--setup";
 import { acquireServerLock, apiBase, assertInstalled, serverStatus, startServer, stopAll, waitReady, waitUntilReady, wrapperPids, type ServerStatus } from "../server--run/server--run";
-import { resolveServer, servers, whichModelHint, type LlmServer } from "./model--switch.registry";
+import { resolveServer, servers, type LlmServer } from "./model--switch.registry";
 
 const statusText = (status: ServerStatus): string => {
   switch (status.state) {
@@ -81,9 +81,5 @@ await cli(async (): Promise<void> => {
     return;
   }
   const id = args.find((arg) => !arg.startsWith("--"));
-  if (id === undefined && servers.length > 1) {
-    await list();
-    throw new Error(whichModelHint());
-  }
-  await switchTo(id);
+  await switchTo(id); // no id = the registry default (Basalt, servers[0])
 });

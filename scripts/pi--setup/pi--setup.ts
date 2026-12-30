@@ -96,7 +96,7 @@ export const setupPi = async (server: LlmServer, contextTokens?: number): Promis
   const apiKey = typeof existing?.apiKey === "string" ? existing.apiKey : "local";
   providers[spec.providerKey] = {
     ...existing,
-    name: "PolyStrata Local",
+    name: spec.providerName,
     baseUrl: apiBase(server),
     api: "openai-completions",
     apiKey,
@@ -104,7 +104,7 @@ export const setupPi = async (server: LlmServer, contextTokens?: number): Promis
       id: spec.modelId,
       name: spec.modelName,
       reasoning: spec.reasoning,
-      input: ["text"],
+      input: [...spec.input],
       contextWindow: context,
       maxTokens: spec.outputTokens,
     }],

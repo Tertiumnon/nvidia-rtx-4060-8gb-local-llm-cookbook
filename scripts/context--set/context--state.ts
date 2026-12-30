@@ -1,10 +1,13 @@
 // The engine's context tuning lives in ONE place: the PolyStrata run config JSON's `args`
 // (serve/server.py passes them straight to the engine; the engine allocates its KV cache from
-// --max-context and honours --kv / --kv-block-cache). `args_written` is left untouched on purpose:
-// PolyStrata treats a difference between `args` and `args_written` as a hand-set override and honours
-// it (serve/server.py #6203).
+// --max-context and honours --kv / --kv-block-cache) - or, for Basalt Ada, the
+// basalt_config.json `models[0]` entry's `max-context` / `kv` fields (only the 32k tier is
+// offered; `bun run context` edits those two fields and nothing else).
+// `args_written` is left untouched on purpose: PolyStrata treats a difference between `args`
+// and `args_written` as a hand-set override and honours it (serve/server.py #6203).
 // Caveat: re-running setup.py (bun run model:download / PolyStrata updates) rewrites the config and
-// resets the tuning - re-run `bun run context <size>` after that.
+// resets the tuning - re-run `bun run context <size>` after that. Basalt's config is hand-written
+// (its release does not rewrite it), so only `bun run context` moves its size.
 //
 // Why the sizes carry KV flags on this 8 GiB card (measured 2026-12-19): fp16 attention rows cost
 // ~32.25 KiB each and the engine FAILED growing the cache past ~48k rows ("88 MiB more; the pool
@@ -26,7 +29,8 @@ export type EngineTuning = {
   extras: readonly EngineFlag[];
 };
 
-type RunConfig = { args: string[]; [key: string]: unknown };
+type BasaltModelEntry = { "max-context"?: number; kv?: string; [key: string]: unknown };
+type RunConfig = { args?: string[]; models?: BasaltModelEntry[]; [key: string]: unknown };
 
 /** "32k" / "64K" / "131072" -> tokens. */
 export const parseContext = (value: string): number => {
@@ -60,11 +64,7 @@ const readConfig = async (configJson: string): Promise<RunConfig> => {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`${configJson} must contain a JSON object - run: bun run update:model`);
   }
-  const config = parsed as RunConfig;
-  if (!Array.isArray(config.args)) {
-    throw new Error(`${configJson} has no args array - run: bun run update:model`);
-  }
-  return config;
+  return parsed as RunConfig;
 };
 
 /** The value that follows `flag` in args, or null. */
@@ -100,6 +100,18 @@ const removeFlag = (args: string[], flag: string): string[] => {
  *  so a stale flag from another choice is never mistaken for part of the current tuning. */
 export const readTuning = async (configJson: string, knownFlags: readonly string[] = []): Promise<EngineTuning> => {
   const config = await readConfig(configJson);
+  if (Array.isArray(config.models)) {
+    // Basalt: tuning is models[0].max-context / kv only - no block-cache/staging extras.
+    const entry = config.models[0];
+    const maxContext = entry?.["max-context"];
+    if (!Number.isInteger(maxContext) || (maxContext as number) <= 0) {
+      throw new Error(`${configJson} has no usable models[0].max-context`);
+    }
+    return { maxContext: maxContext as number, kv: entry?.kv ?? null, blockCache: false, stageAbove: null, extras: [] };
+  }
+  if (!Array.isArray(config.args)) {
+    throw new Error(`${configJson} has no args array - run: bun run update:model`);
+  }
   const raw = valueAfter(config.args, "--max-context");
   const maxContext = raw !== null ? Number(raw) : Number.NaN;
   if (!Number.isInteger(maxContext) || maxContext <= 0) {
@@ -132,6 +144,19 @@ export const readMaxContext = async (configJson: string): Promise<number | null>
 export const writeTuning = async (configJson: string, next: EngineTuning, knownFlags: readonly string[] = []): Promise<EngineTuning> => {
   const config = await readConfig(configJson);
   const previous = await readTuning(configJson, knownFlags);
+  if (Array.isArray(config.models)) {
+    // Basalt: only max-context / kv are engine tuning; preserve every other field verbatim.
+    const entry = config.models[0];
+    if (entry === undefined) throw new Error(`${configJson} has no models[0] entry`);
+    entry["max-context"] = next.maxContext;
+    if (next.kv !== null) entry.kv = next.kv;
+    else delete entry.kv;
+    await writeFile(configJson, `${JSON.stringify(config, null, 2)}\n`);
+    return previous;
+  }
+  if (!Array.isArray(config.args)) {
+    throw new Error(`${configJson} has no args array - run: bun run update:model`);
+  }
   const index = config.args.indexOf("--max-context");
   if (index < 0 || index + 1 >= config.args.length) {
     throw new Error(`${configJson} has no --max-context argument - run: bun run update:model (setup.py writes it)`);

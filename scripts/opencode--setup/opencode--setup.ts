@@ -71,7 +71,7 @@ export const setupOpencode = async (server: LlmServer, contextTokens?: number): 
   providers[spec.providerKey] = {
     ...existing,
     npm: "@ai-sdk/openai-compatible",
-    name: "PolyStrata Local",
+    name: spec.providerName,
     options: { ...(existing?.options ?? {}), baseURL: apiBase(server), apiKey },
     models: {
       [spec.modelId]: {
