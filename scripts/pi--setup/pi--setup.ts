@@ -109,6 +109,16 @@ export const setupPi = async (server: LlmServer, contextTokens?: number): Promis
       maxTokens: spec.outputTokens,
     }],
   };
+  // One local model only: the :8080 server is a single engine, so a stale provider from the
+  // previous engine (e.g. `strata` after switching to Basalt) must not linger beside it.
+  // Remote providers (the B60 at 192.168.0.29) are not this PC's server and stay untouched.
+  for (const key of Object.keys(providers)) {
+    if (key === spec.providerKey) continue;
+    const baseUrl = providers[key].baseUrl;
+    if (typeof baseUrl === "string" && (baseUrl.startsWith("http://127.0.0.1:8080") || baseUrl.startsWith("http://localhost:8080"))) {
+      delete providers[key];
+    }
+  }
   const nextModels: PiModelsConfig = { ...models, $schema: typeof models.$schema === "string" ? models.$schema : "https://pi.dev/schemas/models.schema.json", providers };
   const nextSettings: PiSettings = { ...settings, defaultProvider: spec.providerKey, defaultModel: spec.modelId };
   await mkdir(piAgentDir(), { recursive: true });
